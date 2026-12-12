@@ -67,7 +67,7 @@ package, so nearly all of them can be edited, not only fuel and ignition.
 The points along a MoTeC table's axes can be moved, added or taken away,
 with the table's values worked out again to keep its shape.
 
-## Help wanted: MegaSquirt and Haltech
+## Help wanted: MegaSquirt, Haltech and other ECUs
 
 MoTeC M1 is the most complete plugin: the whole tune with its units and
 limits, moving a table's axis points, the I/O page and live data over
@@ -90,12 +90,17 @@ data from Haltech's published CAN broadcast, reading or writing a tune, and
 the I/O page. What would help: tables and settings exported from NSP as
 text, logs, the ECU model and NSP version, and someone with an ECU to test.
 
-**Get in touch.** If you have one of these ECUs and want to help, open an
-issue here saying which ECU and firmware you have and what you can share,
-email me at bennybp.999@gmail.com, or reach me through the
-[Ko-fi page](https://ko-fi.com/benny999). We can
-work through it together. Please only share files that are yours to share,
-and take out anything private first, such as a VIN or GPS tracks.
+**Other ECUs.** unitune is meant for any ECU. If yours isn't supported yet,
+get in touch with any logs, tune files or protocol docs you're allowed to
+share, and we can work out what it takes.
+
+**Get in touch.** If you have one of these ECUs, or another you'd like
+supported, and want to help, open an issue here saying which ECU and
+firmware you have and what you can share, email me at
+bennybp.999@gmail.com, or reach me through the [Ko-fi
+page](https://ko-fi.com/benny999). We can work through it together. Please
+only share files that are yours to share, and take out anything private
+first, such as a VIN or GPS tracks.
 
 ## Layout
 
