@@ -1,0 +1,15 @@
+unitune, portable
+=================
+
+This folder is the whole app. Copy the folder to a USB stick or another
+Windows PC and double-click unitune.exe. Nothing is installed.
+
+Settings (favourite tables, the last DBC file, the package that goes with
+a tune) are kept in the unitune-settings folder beside unitune.exe, so they
+travel with the folder. Delete that folder to start fresh.
+
+Tip: keep tunes, packages, logs and DBC files in a folder inside this one.
+They are then remembered relative to this folder and are still found when
+the drive letter or the computer changes.
+
+The notices folder holds the licences of the open-source parts.

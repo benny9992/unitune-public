@@ -1,0 +1,91 @@
+# Builds the dash's ready-to-flash SD card image and puts it on the
+# "Dash card image" release (tag dash-image), replacing the last one.
+# Runs when the dash changes on main, or by hand from the Actions tab
+# (Dash card image, then "Run workflow").
+name: Dash card image
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "crates/dash/**"
+      - ".github/workflows/dash-image.yml"
+      - ".github/scripts/**"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dash-image
+  cancel-in-progress: true
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Tools for building for the Pi and setting up the image
+        run: |
+          sudo apt-get update
+          .github/scripts/noted.sh sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user-static binfmt-support \
+            parted xz-utils dosfstools e2fsprogs
+          sudo update-binfmts --enable qemu-aarch64 || true
+          test -e /proc/sys/fs/binfmt_misc/qemu-aarch64
+
+      - name: Build the dash for the Pi
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          version="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          .github/scripts/noted.sh rustup toolchain install "$version" --profile minimal \
+            --component rustfmt --component clippy --target aarch64-unknown-linux-gnu
+          .github/scripts/noted.sh cargo build --release --locked -p unitune-dash \
+            --target aarch64-unknown-linux-gnu
+
+      - name: Make the card image
+        run: |
+          sudo .github/scripts/noted.sh bash crates/dash/pi/build-image.sh \
+            target/aarch64-unknown-linux-gnu/release/unitune-dash out
+          ls -la out
+
+      - name: Put it on the Dash card image release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete dash-image --cleanup-tag --yes || true
+          gh release create dash-image out/*.img.xz out/*.sha256 \
+            --prerelease --target "$GITHUB_SHA" \
+            --title "Dash card image" \
+            --notes "Ready-to-flash SD card image for the PowerTune dash, built from $GITHUB_SHA. Flash it with Raspberry Pi Imager (Choose OS, Use Custom). Steps: crates/dash/pi/README.md"
+
+  windows:
+    # The dash for trying on a Windows PC: a zip on the "Dash for Windows"
+    # release (tag dash-windows), replaced on each run.
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build the dash for Windows
+        shell: bash
+        run: |
+          .github/scripts/noted.sh cargo build --release --locked -p unitune-dash
+
+      - name: Put it on the Dash for Windows release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p unitune-dash-windows
+          cp target/release/unitune-dash.exe crates/dash/windows/try-dash.cmd \
+            crates/dash/windows/README.txt unitune-dash-windows/
+          7z a unitune-dash-windows.zip unitune-dash-windows
+          gh release delete dash-windows --cleanup-tag --yes || true
+          gh release create dash-windows unitune-dash-windows.zip \
+            --prerelease --target "$GITHUB_SHA" \
+            --title "Dash for Windows" \
+            --notes "The dash for trying on a Windows PC, built from $GITHUB_SHA. Unzip, put car.dbc in the folder, and drag a CAN dump onto try-dash.cmd."

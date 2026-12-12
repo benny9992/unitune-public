@@ -1,0 +1,23 @@
+[package]
+name = "ecuworkbench-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "ECU Workbench Next: one layout for every ECU, driven by ECU plugins"
+
+[[bin]]
+name = "unitune"
+path = "src/main.rs"
+
+[dependencies]
+ecuworkbench-core = { path = "../core" }
+eframe = { version = "=0.37.0", default-features = false, features = ["glow", "default_fonts", "x11", "wayland", "accesskit", "clipboard"] }
+rfd = "=0.17.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Power"] }
+
+[dev-dependencies]
+flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration Locale="C" DefaultLocale="C" Synthetic="true">
+  <!-- PUBLIC SYNTHETIC COMPARISON REFERENCE. Hand-authored differences only; no ECU compatibility or safe merging is implied. -->
+  <Group Name="">
+    <Parameter Name="Synthetic.Engine.Fuel.Offset"><Cell Type="f32" Unit="ratio">0.75</Cell></Parameter>
+    <Table Name="Synthetic.Engine.IgnitionTiming">
+      <X><Cells Type="f32" Unit="deg/s"><Cell Site="0,0,0">6000</Cell><Cell Site="1,0,0">12000</Cell><Cell Site="2,0,0">18000</Cell></Cells></X>
+      <Y><Cells Type="f32" Unit="kPa"/></Y>
+      <Body><Cells Type="f32" Unit="deg"><Cell Site="0,0,0">-6</Cell><Cell Site="1,0,0">12</Cell></Cells></Body>
+    </Table>
+  </Group>
+</Configuration>

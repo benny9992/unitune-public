@@ -1,0 +1,26 @@
+# The dash, full screen on the Pi's display, started straight after boot.
+# install-on-pi.sh installs this as /etc/systemd/system/unitune-dash.service.
+[Unit]
+Description=unitune dash
+After=systemd-user-sessions.service unitune-dash-prepare.service
+Wants=unitune-dash-prepare.service
+Conflicts=getty@tty1.service
+
+[Service]
+User=dash
+PAMName=login
+TTYPath=/dev/tty1
+UtmpIdentifier=tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+# Files the dash writes stay editable by you over WinSCP.
+UMask=0002
+# DASH_ARGS adds arguments for a test run (desk-test.sh sets and clears it).
+EnvironmentFile=-/etc/default/unitune-dash
+ExecStart=/usr/bin/cage -- /opt/unitune-dash/unitune-dash --data /srv/unitune-dash $DASH_ARGS
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

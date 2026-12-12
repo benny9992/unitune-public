@@ -1,0 +1,160 @@
+{
+  "registry_metadata_versions": 173,
+  "selected_windows_normal_build_versions": 138,
+  "inherited_notice_versions": 165,
+  "new_notice_versions": 8,
+  "registry_version_set_sha256": "c81710950365fcdfc14bbb3c7cceea40244d74ea90a3e7774a1f47e6fd6ae2a9",
+  "tree_command": "cargo tree --locked --offline --target x86_64-pc-windows-gnu --edges normal,build --prefix none --format {p}",
+  "metadata_command": "cargo metadata --format-version 1 --locked --offline --filter-platform x86_64-pc-windows-gnu",
+  "new_dependencies": [
+    {
+      "package": "block-buffer-0.12.1",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_windows_normal_build": true,
+      "registry_archive_sha256": "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa",
+      "cargo_lock_checksum_verified": true,
+      "texts": [
+        {
+          "path": "third-party/block-buffer-0.12.1/LICENSE-APACHE",
+          "family": "Apache-2.0",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "path": "third-party/block-buffer-0.12.1/LICENSE-MIT",
+          "family": "MIT",
+          "sha256": "98181e7249d0c01737645ec982499ce99a0f07eb8f7d625b8840d799d10dbc01"
+        }
+      ]
+    },
+    {
+      "package": "const-oid-0.10.2",
+      "declared_license": "Apache-2.0 OR MIT",
+      "selected_windows_normal_build": true,
+      "registry_archive_sha256": "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c",
+      "cargo_lock_checksum_verified": true,
+      "texts": [
+        {
+          "path": "third-party/const-oid-0.10.2/LICENSE-APACHE",
+          "family": "Apache-2.0",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "path": "third-party/const-oid-0.10.2/LICENSE-MIT",
+          "family": "MIT",
+          "sha256": "73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa"
+        }
+      ]
+    },
+    {
+      "package": "cpufeatures-0.3.1",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_windows_normal_build": true,
+      "registry_archive_sha256": "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566",
+      "cargo_lock_checksum_verified": true,
+      "texts": [
+        {
+          "path": "third-party/cpufeatures-0.3.1/LICENSE-APACHE",
+          "family": "Apache-2.0",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "path": "third-party/cpufeatures-0.3.1/LICENSE-MIT",
+          "family": "MIT",
+          "sha256": "73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa"
+        }
+      ]
+    },
+    {
+      "package": "crypto-common-0.2.2",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_windows_normal_build": true,
+      "registry_archive_sha256": "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453",
+      "cargo_lock_checksum_verified": true,
+      "texts": [
+        {
+          "path": "third-party/crypto-common-0.2.2/LICENSE-APACHE",
+          "family": "Apache-2.0",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "path": "third-party/crypto-common-0.2.2/LICENSE-MIT",
+          "family": "MIT",
+          "sha256": "d2e7ec5355c96eeade56b09187ceb48a6a30299da3ce7531a66d3d11405ab963"
+        }
+      ]
+    },
+    {
+      "package": "digest-0.11.3",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_windows_normal_build": true,
+      "registry_archive_sha256": "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2",
+      "cargo_lock_checksum_verified": true,
+      "texts": [
+        {
+          "path": "third-party/digest-0.11.3/LICENSE-APACHE",
+          "family": "Apache-2.0",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "path": "third-party/digest-0.11.3/LICENSE-MIT",
+          "family": "MIT",
+          "sha256": "af59cea35d7f5e2777a713b8d155d65efa2c339eb43f3c14e868c6ac8506edad"
+        }
+      ]
+    },
+    {
+      "package": "hybrid-array-0.4.15",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_windows_normal_build": true,
+      "registry_archive_sha256": "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17",
+      "cargo_lock_checksum_verified": true,
+      "texts": [
+        {
+          "path": "third-party/hybrid-array-0.4.15/LICENSE-APACHE",
+          "family": "Apache-2.0",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "path": "third-party/hybrid-array-0.4.15/LICENSE-MIT",
+          "family": "MIT",
+          "sha256": "70c9d40f1f9545c3f133b8a67206e89da850f6468eed072281bb3701514114a9"
+        }
+      ]
+    },
+    {
+      "package": "lzma-rust2-0.21.0",
+      "declared_license": "Apache-2.0",
+      "selected_windows_normal_build": true,
+      "registry_archive_sha256": "fde178a3caf126c440fa15628147772d8ee590a39477d711353fbe2e58a73a5b",
+      "cargo_lock_checksum_verified": true,
+      "texts": [
+        {
+          "path": "third-party/lzma-rust2-0.21.0/LICENSE",
+          "family": "Apache-2.0",
+          "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+        }
+      ]
+    },
+    {
+      "package": "sha2-0.11.1",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_windows_normal_build": true,
+      "registry_archive_sha256": "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19",
+      "cargo_lock_checksum_verified": true,
+      "texts": [
+        {
+          "path": "third-party/sha2-0.11.1/LICENSE-APACHE",
+          "family": "Apache-2.0",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "path": "third-party/sha2-0.11.1/LICENSE-MIT",
+          "family": "MIT",
+          "sha256": "831e0f43ad0bf014c1c4fec5767aae470434c1d66d6e671be2d823e729063e25"
+        }
+      ]
+    }
+  ],
+  "missing_text_directories": [],
+  "scope": "Only public registry licence texts, package/version declarations and hashes. No tune, package, decoded XML, native screenshot or private path is included."
+}

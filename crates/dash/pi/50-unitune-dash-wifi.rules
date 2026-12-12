@@ -1,0 +1,8 @@
+// Lets the dash program (group dash) join Wi-Fi networks from its Settings
+// screen through NetworkManager.
+polkit.addRule(function(action, subject) {
+    if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0 &&
+        subject.isInGroup("dash")) {
+        return polkit.Result.YES;
+    }
+});

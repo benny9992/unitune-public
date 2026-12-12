@@ -1,0 +1,5 @@
+crates/dash/pi/*.sh text eol=lf
+crates/dash/pi/*.service text eol=lf
+crates/dash/windows/*.cmd text eol=crlf
+crates/dash/windows/*.txt text eol=crlf
+crates/dash/pi/dash-setup/*.txt text eol=crlf

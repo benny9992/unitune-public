@@ -1,0 +1,15 @@
+/target/
+/artifacts/
+/work/
+/private-data/
+/test-reports/
+*.tmp
+
+
+# Machine-specific tool and fixture locations for build-and-check.cmd
+/local-paths.cmd
+/build-log.txt
+/portable/
+
+# MoTeC hardware table, generated from your own MoTeC install (not shareable)
+/crates/core/src/ecu/m1_hardware_models.rs

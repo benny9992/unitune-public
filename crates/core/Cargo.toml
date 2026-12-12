@@ -1,0 +1,29 @@
+[package]
+name = "ecuworkbench-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Offline, byte-preserving MoTeC calibration document and edit sessions"
+
+[features]
+# Builds in the M1 hardware table generated from your own MoTeC install.
+motec-hardware = []
+
+[dependencies]
+quick-xml = "0.42"
+roxmltree = "0.21"
+sha2 = "0.10"
+tempfile = "3.27"
+unicode-general-category = "=1.1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "=1.0.154", features = ["raw_value"] }
+flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
+lzma-rust2 = { version = "=0.21.0", default-features = false, features = ["std", "xz"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security_Cryptography"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

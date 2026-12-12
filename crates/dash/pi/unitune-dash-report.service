@@ -1,0 +1,12 @@
+# Turns the Wi-Fi radio on when Wi-Fi is set up, then writes
+# dash-report.txt on the boot drive about 20 s after the dash starts.
+[Unit]
+Description=unitune dash: report on the boot drive
+After=unitune-dash.service NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/unitune-dash/report.sh
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,17 @@
+# Small jobs at every boot, before the network, the dash and SSH start: the
+# files and setup.txt in the dash-setup folder on the boot drive, SSH keys
+# on the first boot, your login can write the dash's folder, and the
+# one-off setup tool Pi OS runs on the first boot is switched off once it
+# is done.
+[Unit]
+Description=unitune dash: prepare
+DefaultDependencies=no
+After=local-fs.target
+Before=ssh.service unitune-dash.service NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/unitune-dash/prepare.sh
+
+[Install]
+WantedBy=multi-user.target

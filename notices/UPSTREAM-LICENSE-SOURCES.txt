@@ -1,0 +1,29 @@
+Upstream licence texts for crates omitting their workspace-root licence files.
+Exact crate commit references that were unavailable through the connector were not treated as verified; these are current upstream licence texts matching the declared licence. gl_generator/khronos_api use the standard Apache 2.0 text.
+ecolor-0.37.0/LICENSE-MIT: https://github.com/emilk/egui/blob/main/LICENSE-MIT
+eframe-0.37.0/LICENSE-MIT: https://github.com/emilk/egui/blob/main/LICENSE-MIT
+egui-0.37.0/LICENSE-MIT: https://github.com/emilk/egui/blob/main/LICENSE-MIT
+egui_glow-0.37.0/LICENSE-MIT: https://github.com/emilk/egui/blob/main/LICENSE-MIT
+egui-wgpu-0.37.0/LICENSE-MIT: https://github.com/emilk/egui/blob/main/LICENSE-MIT
+egui-winit-0.37.0/LICENSE-MIT: https://github.com/emilk/egui/blob/main/LICENSE-MIT
+emath-0.37.0/LICENSE-MIT: https://github.com/emilk/egui/blob/main/LICENSE-MIT
+epaint-0.37.0/LICENSE-MIT: https://github.com/emilk/egui/blob/main/LICENSE-MIT
+ecolor-0.37.0/LICENSE-APACHE: https://github.com/emilk/egui/blob/main/LICENSE-APACHE
+eframe-0.37.0/LICENSE-APACHE: https://github.com/emilk/egui/blob/main/LICENSE-APACHE
+egui-0.37.0/LICENSE-APACHE: https://github.com/emilk/egui/blob/main/LICENSE-APACHE
+egui_glow-0.37.0/LICENSE-APACHE: https://github.com/emilk/egui/blob/main/LICENSE-APACHE
+egui-wgpu-0.37.0/LICENSE-APACHE: https://github.com/emilk/egui/blob/main/LICENSE-APACHE
+egui-winit-0.37.0/LICENSE-APACHE: https://github.com/emilk/egui/blob/main/LICENSE-APACHE
+emath-0.37.0/LICENSE-APACHE: https://github.com/emilk/egui/blob/main/LICENSE-APACHE
+epaint-0.37.0/LICENSE-APACHE: https://github.com/emilk/egui/blob/main/LICENSE-APACHE
+accesskit-0.25.2/LICENSE-MIT: https://github.com/AccessKit/accesskit/blob/main/LICENSE-MIT
+accesskit_consumer-0.39.2/LICENSE-MIT: https://github.com/AccessKit/accesskit/blob/main/LICENSE-MIT
+accesskit_windows-0.35.2/LICENSE-MIT: https://github.com/AccessKit/accesskit/blob/main/LICENSE-MIT
+accesskit-0.25.2/LICENSE-APACHE: https://github.com/AccessKit/accesskit/blob/main/LICENSE-APACHE
+accesskit_consumer-0.39.2/LICENSE-APACHE: https://github.com/AccessKit/accesskit/blob/main/LICENSE-APACHE
+accesskit_windows-0.35.2/LICENSE-APACHE: https://github.com/AccessKit/accesskit/blob/main/LICENSE-APACHE
+accesskit_winit-0.34.2/LICENSE-APACHE: https://github.com/AccessKit/accesskit/blob/main/LICENSE-APACHE
+gl_generator-0.14.0/LICENSE-APACHE: https://github.com/AccessKit/accesskit/blob/main/LICENSE-APACHE
+khronos_api-3.1.0/LICENSE-APACHE: https://github.com/AccessKit/accesskit/blob/main/LICENSE-APACHE
+clipboard-win-5.4.3/LICENSE: https://github.com/DoumanAsh/clipboard-win/blob/master/LICENSE
+profiling-1.0.18/LICENSE-MIT: https://github.com/aclysma/profiling/blob/master/LICENSE-MIT

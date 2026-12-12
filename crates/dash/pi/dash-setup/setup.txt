@@ -1,0 +1,20 @@
+# unitune dash setup
+#
+# Fill in what you want, save, put the card back in the dash and start it.
+# The dash reads this file at every start. Passwords are wiped from it
+# once they are used (the dash keeps them), so no password stays here.
+# Lines that start with # are notes. last-setup.txt says what was done.
+
+# Wi-Fi the dash joins (for log uploads and WinSCP). More networks can be
+# added on the dash itself: Settings, Wi-Fi.
+wifi name =
+wifi password =
+# Two-letter country code, for the Wi-Fi radio.
+wifi country = AU
+
+# A login for WinSCP and SSH: a name in small letters, and a password.
+login name =
+login password =
+
+# SSH, which WinSCP uses: on or off.
+ssh = on

@@ -1,0 +1,2719 @@
+use ecuworkbench_core::package_units::{
+    ActiveAxisSites, ActiveTableShape, AxisTermination, DisplayProfile, PackageUnits,
+};
+use ecuworkbench_core::{CalibrationDocument, CalibrationSession};
+#[allow(dead_code)]
+#[path = "support/synthetic_package.rs"]
+mod synthetic;
+
+fn pressure_configuration(extra: &str) -> Vec<u8> {
+    String::from_utf8(synthetic::CONFIGURATION.to_vec())
+        .unwrap()
+        .replace("</Group>", &format!("{extra}</Group>"))
+        .into_bytes()
+}
+
+// Native Pa parameters currently bypass display units and treat kPa input as Pa.
+#[test]
+fn pressure_parameter_display_and_edit_preserve_native_source() {
+    let xml = pressure_configuration(
+        r#"<Parameter Name="Ambient.Pressure.Default.Value"><Cell Type="f32" Unit="Pa">1.01300000000000000e+05</Cell></Parameter>"#,
+    );
+    let document = CalibrationDocument::load(&xml, "synthetic-pressure.m1cfg").unwrap();
+    let profile = PackageUnits::from_bytes(synthetic::PACKAGE, "synthetic-pressure.m1pkg")
+        .unwrap()
+        .bind(&document)
+        .unwrap();
+    let item = document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Ambient.Pressure.Default.Value")
+        .unwrap();
+    let cell = &item.cells()[0];
+    assert_eq!(profile.display_unit(cell), "kPa");
+    assert_eq!(profile.display_text(cell, cell.original_text()), "101.3");
+    assert_eq!(profile.table_label(cell, cell.original_text()), "101.3");
+    assert!(
+        !profile.supports_item(item),
+        "unit display must not invent table support"
+    );
+    assert_eq!(profile.active_shape(&document, item.id()), None);
+    let mut session = CalibrationSession::new(document.clone());
+    let unchanged = profile
+        .native_input(cell, &profile.display_text(cell, cell.original_text()))
+        .unwrap();
+    assert!(!session.stage(cell.id(), &unchanged).unwrap());
+    assert_eq!(session.build_export().unwrap(), xml);
+    assert_eq!(profile.native_input(cell, "101.4").unwrap(), "101400");
+    assert!(
+        session
+            .stage(cell.id(), &profile.native_input(cell, "101.4").unwrap())
+            .unwrap()
+    );
+    assert_eq!(session.value(cell.id()).unwrap(), "101400");
+    let exported = session.build_export().unwrap();
+    assert_eq!(
+        exported,
+        String::from_utf8(xml.clone())
+            .unwrap()
+            .replace("1.01300000000000000e+05", "101400")
+            .into_bytes()
+    );
+    assert!(session.undo());
+    assert_eq!(session.build_export().unwrap(), xml);
+}
+
+// MoTeC dPa is delta pascal; treating it as decipascal makes boost 10 times wrong.
+#[test]
+fn pressure_delta_values_scale_without_offset_or_name_guessing() {
+    let xml = pressure_configuration(
+        r#"<Parameter Name="Boost.Maximum"><Cell Type="f32" Unit="dPa">110000</Cell></Parameter><Parameter Name="Unnamed.Delta"><Cell Type="f32" Unit="dPa">-25000</Cell></Parameter><Parameter Name="Pressure.Ratio"><Cell Type="f32" Unit="ratio">1.25</Cell></Parameter><Parameter Name="Pressure.Gain"><Cell Type="f32" Unit="ratio/Pa">0.001</Cell></Parameter>"#,
+    );
+    let document = CalibrationDocument::load(&xml, "synthetic-pressure-delta").unwrap();
+    let profile = PackageUnits::from_bytes(synthetic::PACKAGE, "synthetic-pressure-package")
+        .unwrap()
+        .bind(&document)
+        .unwrap();
+    let cell = |name| {
+        &document
+            .items()
+            .iter()
+            .find(|item| item.name() == name)
+            .unwrap()
+            .cells()[0]
+    };
+    assert_eq!(
+        profile.table_label(cell("Boost.Maximum"), "110000"),
+        "110.0"
+    );
+    assert_eq!(profile.display_unit(cell("Boost.Maximum")), "kPa");
+    assert_eq!(profile.display_text(cell("Unnamed.Delta"), "-25000"), "-25");
+    assert_eq!(
+        profile
+            .native_input(cell("Unnamed.Delta"), "-30.5")
+            .unwrap(),
+        "-30500"
+    );
+    assert_eq!(profile.display_unit(cell("Pressure.Ratio")), "ratio");
+    assert_eq!(profile.display_text(cell("Pressure.Ratio"), "1.25"), "1.25");
+    assert_eq!(profile.display_unit(cell("Pressure.Gain")), "ratio/Pa");
+    assert_eq!(
+        profile.display_text(cell("Pressure.Gain"), "0.001"),
+        "0.001"
+    );
+    assert_eq!(
+        CalibrationSession::new(document).build_export().unwrap(),
+        xml
+    );
+}
+
+// Optional exact pressure locales must retain absolute/gauge references without adding table support.
+#[test]
+fn pressure_reference_metadata_follows_exact_scalar_body_and_axis_semantics() {
+    let extra_definition = r#"<BuiltIn.Parameter Name="Ambient.Pressure.Default.Value"><Properties><Value Type="f32" Unit="Pa"/><DefaultLocale DisplayUnit="kPa a" DisplayDPS="1"/></Properties></BuiltIn.Parameter><BuiltIn.Parameter Name="Boost.Maximum.Value"><Properties><Value Type="f32" Unit="dPa"/><DefaultLocale DisplayUnit="kPa g" DisplayDPS="1"/></Properties></BuiltIn.Parameter><BuiltIn.Table Name="Arbitrary.Pressure"><Properties><X ItemInput="Ambient.Pressure.Value"><Value Type="f32" Unit="Pa"/></X><Body ItemOutput="Arbitrary.Pressure.Value"><Value Type="f32" Unit="dPa"/></Body></Properties><Items><BuiltIn.Channel Name="Value"><Properties><Value Type="f32" Unit="dPa"/><DefaultLocale DisplayUnit="kPa g" DisplayDPS="1"/></Properties></BuiltIn.Channel></Items></BuiltIn.Table>"#;
+    let definition = synthetic::DEFINITION_XML.replace(
+        "</Items></Device>",
+        &format!("{extra_definition}</Items></Device>"),
+    );
+    let xml = pressure_configuration(
+        r#"<Parameter Name="Ambient.Pressure.Default.Value"><Cell Type="f32" Unit="Pa">101300</Cell></Parameter><Parameter Name="Boost.Maximum.Value"><Cell Type="f32" Unit="dPa">110000</Cell></Parameter><Table Name="Arbitrary.Pressure"><X><Cells Type="f32" Unit="Pa"><Cell Site="0,0,0">100000</Cell></Cells></X><Body><Cells Type="f32" Unit="dPa"><Cell Site="0,0,0">70000</Cell></Cells></Body></Table>"#,
+    );
+    let document = CalibrationDocument::load(&xml, "synthetic-pressure-reference").unwrap();
+    let profile = PackageUnits::from_bytes(
+        &synthetic::package_from_xml(&definition),
+        "synthetic-package",
+    )
+    .unwrap()
+    .bind(&document)
+    .unwrap();
+    let item = |name| {
+        document
+            .items()
+            .iter()
+            .find(|item| item.name() == name)
+            .unwrap()
+    };
+    assert_eq!(
+        profile.display_unit(&item("Ambient.Pressure.Default.Value").cells()[0]),
+        "kPa a"
+    );
+    assert_eq!(
+        profile.display_unit(&item("Boost.Maximum.Value").cells()[0]),
+        "kPa g"
+    );
+    let table = item("Arbitrary.Pressure");
+    let body = &table.cells()[0];
+    let axis = &table.axes()[0].cells()[0];
+    assert_eq!(profile.display_unit(body), "kPa g");
+    assert_eq!(profile.table_label(body, body.original_text()), "70.0");
+    assert_eq!(profile.display_unit(axis), "kPa a");
+    assert_eq!(
+        profile.axis_numeric_value(axis, axis.original_text()),
+        Some(100.0)
+    );
+    assert!(profile.native_input(axis, "100").is_err());
+    assert!(!profile.supports_item(table));
+    assert_eq!(profile.active_shape(&document, table.id()), None);
+    assert_eq!(
+        CalibrationSession::new(document).build_export().unwrap(),
+        xml
+    );
+}
+
+// A single invalid pressure sibling must not mix scaled and unscaled values under one unit heading.
+#[test]
+fn pressure_container_with_invalid_sibling_stays_entirely_native() {
+    let xml = pressure_configuration(
+        r#"<Table Name="Unknown.Pressure"><X><Cells Type="f32" Unit="Pa"><Cell Site="0,0,0">100000</Cell><Cell Site="1,0,0">NaN</Cell></Cells></X><Body><Cells Type="f32" Unit="Pa"><Cell Site="0,0,0">101300</Cell><Cell Site="1,0,0">NaN</Cell></Cells></Body></Table>"#,
+    );
+    let document = CalibrationDocument::load(&xml, "synthetic-pressure-invalid").unwrap();
+    let profile = PackageUnits::from_bytes(synthetic::PACKAGE, "synthetic-pressure-package")
+        .unwrap()
+        .bind(&document)
+        .unwrap();
+    let item = document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Unknown.Pressure")
+        .unwrap();
+    for cell in item.cells().iter().chain(item.axes()[0].cells()) {
+        assert_eq!(profile.display_unit(cell), "Pa");
+        assert_eq!(
+            profile.display_text(cell, cell.original_text()),
+            cell.original_text()
+        );
+    }
+    assert_eq!(
+        CalibrationSession::new(document).build_export().unwrap(),
+        xml
+    );
+}
+
+// Short pressure labels must never become the exact editor value or bypass source protection.
+#[test]
+fn pressure_exact_inputs_preserve_f32_edges_and_protected_cells() {
+    for bits in [
+        0,
+        0x80000000,
+        1,
+        0x80000001,
+        0x7f7fffff,
+        0xff7fffff,
+        1.0f32.to_bits(),
+    ] {
+        let original = f32::from_bits(bits).to_string();
+        let xml = pressure_configuration(&format!(
+            r#"<Parameter Name="Unclassified"><Cell Type="f32" Unit="Pa">{original}</Cell></Parameter><Parameter Name="Marked"><Cell Type="f32" Unit="dPa" State="4">110000</Cell></Parameter>"#
+        ));
+        let document = CalibrationDocument::load(&xml, "synthetic-pressure-edges").unwrap();
+        let profile = PackageUnits::from_bytes(synthetic::PACKAGE, "synthetic-package")
+            .unwrap()
+            .bind(&document)
+            .unwrap();
+        let cell = &document
+            .items()
+            .iter()
+            .find(|item| item.name() == "Unclassified")
+            .unwrap()
+            .cells()[0];
+        let exact = profile.display_text(cell, cell.original_text());
+        let native = profile.native_input(cell, &exact).unwrap();
+        assert_eq!(native.parse::<f32>().unwrap().to_bits(), bits);
+        let mut session = CalibrationSession::new(document.clone());
+        assert!(!session.stage(cell.id(), &native).unwrap());
+        if bits == 1.0f32.to_bits() {
+            assert_eq!(profile.table_label(cell, cell.original_text()), "0.0");
+            assert_eq!(exact, "0.001");
+        }
+        for invalid in ["NaN", "inf", "1e36", "1e-50", "1e-400", "1_000"] {
+            assert!(
+                profile.native_input(cell, invalid).is_err(),
+                "accepted {invalid}"
+            );
+        }
+        let marked = &document
+            .items()
+            .iter()
+            .find(|item| item.name() == "Marked")
+            .unwrap()
+            .cells()[0];
+        assert_eq!(profile.display_unit(marked), "kPa");
+        assert_eq!(profile.table_label(marked, marked.original_text()), "110.0");
+        assert!(!marked.is_editable());
+        assert!(profile.native_input(marked, "110").is_err());
+        assert_eq!(marked.state(), Some("4"));
+        assert_eq!(session.build_export().unwrap(), xml);
+    }
+}
+
+// Missing, duplicated or incompatible optional preferences cannot invent a pressure reference.
+#[test]
+fn pressure_reference_unknown_or_ambiguous_metadata_falls_back_plain_kpa() {
+    let parameter = r#"<BuiltIn.Parameter Name="Ambient.Pressure.Default.Value"><Properties><Value Type="f32" Unit="Pa"/><DefaultLocale DisplayUnit="kPa a" DisplayDPS="1"/></Properties></BuiltIn.Parameter>"#;
+    let xml = pressure_configuration(
+        r#"<Parameter Name="Ambient.Pressure.Default.Value"><Cell Type="f32" Unit="Pa">101300</Cell></Parameter>"#,
+    );
+    let document = CalibrationDocument::load(&xml, "synthetic-pressure-fallback").unwrap();
+    let cell = &document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Ambient.Pressure.Default.Value")
+        .unwrap()
+        .cells()[0];
+    for extra in [
+        parameter.repeat(2),
+        parameter.replace("kPa a", "psi"),
+        parameter.replace("Unit=\"Pa\"", "Unit=\"dPa\""),
+        parameter.replace("Type=\"f32\"", "Type=\"u32\""),
+        parameter.replace(
+            "<DefaultLocale DisplayUnit=\"kPa a\" DisplayDPS=\"1\"/>",
+            "",
+        ),
+    ] {
+        let definition = synthetic::DEFINITION_XML
+            .replace("</Items></Device>", &format!("{extra}</Items></Device>"));
+        let profile = PackageUnits::from_bytes(
+            &synthetic::package_from_xml(&definition),
+            "synthetic-package",
+        )
+        .unwrap()
+        .bind(&document)
+        .unwrap();
+        assert_eq!(profile.display_unit(cell), "kPa");
+        assert_eq!(profile.table_label(cell, cell.original_text()), "101.3");
+    }
+}
+
+fn active_mixture_configuration() -> Vec<u8> {
+    br#"<Configuration Synthetic="true"><Group Name=""><Table Name="Alternative Fuel.Mixture Aim"><X><Cells Type="f32" Unit="deg/s"><Cell Site="0,0,0">3000</Cell><Cell Site="1,0,0">6000</Cell></Cells></X><Y><Cells Type="f32" Unit="Pa"><Cell Site="0,0,0">100000</Cell><Cell Site="0,1,0">200000</Cell><Cell Site="0,2,0">0</Cell></Cells></Y><Z><Cells Type="enum" Unit=""><Cell Site="0,0,0">0</Cell><Cell Site="0,0,1">1</Cell></Cells></Z><Body><Cells Type="f32" Unit="LA"><Cell Site="0,0,0">.81</Cell><Cell Site="1,0,0">.82</Cell><Cell Site="0,1,0">.83</Cell><Cell Site="1,1,0">.84</Cell><Cell Site="0,2,0">.85</Cell><Cell Site="1,2,0">.86</Cell><Cell Site="0,0,1">.91</Cell><Cell Site="1,0,1">.92</Cell><Cell Site="0,1,1">.93</Cell><Cell Site="1,1,1">.94</Cell><Cell Site="0,2,1">.95</Cell><Cell Site="1,2,1">.96</Cell></Cells></Body></Table></Group></Configuration>"#.to_vec()
+}
+
+fn bind_active_mixture(xml: &[u8]) -> (CalibrationDocument, DisplayProfile) {
+    let document = CalibrationDocument::load(xml, "synthetic-active-mixture").unwrap();
+    let profile = PackageUnits::from_bytes(
+        &synthetic::package_from_xml(&synthetic::alternative_mixture_definition()),
+        "synthetic-active-package",
+    )
+    .unwrap()
+    .bind(&document)
+    .unwrap();
+    (document, profile)
+}
+
+// Treating allocated capacity as active sites exposes reset tail rows as real breakpoints.
+#[test]
+fn active_shape_hides_reset_tail_without_removing_stored_cells() {
+    let xml = active_mixture_configuration();
+    let document = CalibrationDocument::load(&xml, "synthetic-active-mixture").unwrap();
+    let profile = PackageUnits::from_bytes(
+        &synthetic::package_from_xml(&synthetic::alternative_mixture_definition()),
+        "synthetic-active-package",
+    )
+    .unwrap()
+    .bind(&document)
+    .unwrap();
+    let item = &document.items()[0];
+    assert_eq!(
+        profile.active_shape(&document, item.id()),
+        Some(ActiveTableShape {
+            axes: [
+                Some(ActiveAxisSites {
+                    sites: vec![0, 1],
+                    stored_count: 2,
+                    termination: AxisTermination::Capacity,
+                }),
+                Some(ActiveAxisSites {
+                    sites: vec![0, 1],
+                    stored_count: 3,
+                    termination: AxisTermination::Decreased,
+                }),
+                Some(ActiveAxisSites {
+                    sites: vec![0, 1],
+                    stored_count: 2,
+                    termination: AxisTermination::Capacity,
+                }),
+            ],
+        }),
+        "the numeric reset tail must be excluded while declared A/B sites remain active"
+    );
+    assert_eq!(item.cells().len(), 12);
+    assert_eq!(
+        profile.descending_y_values(item).unwrap(),
+        vec![(1, 200000.0), (0, 100000.0), (2, 0.0)]
+    );
+    assert_eq!(
+        CalibrationSession::new(document).build_export().unwrap(),
+        xml
+    );
+}
+
+// Decimal f64 comparisons or numeric ordering of enums incorrectly expose an extra site.
+#[test]
+fn active_shape_uses_native_f32_and_declared_switch_domain() {
+    let xml = String::from_utf8(active_mixture_configuration())
+        .unwrap()
+        .replace(">6000</Cell>", ">3000.00001</Cell>")
+        .replace(">200000</Cell>", ">100000</Cell>")
+        .replace(
+            "<Z><Cells Type=\"enum\" Unit=\"\"><Cell Site=\"0,0,0\">0</Cell><Cell Site=\"0,0,1\">1</Cell>",
+            "<Z><Cells Type=\"enum\" Unit=\"\"><Cell Site=\"0,0,0\">1</Cell><Cell Site=\"0,0,1\">0</Cell>",
+        );
+    let (document, profile) = bind_active_mixture(xml.as_bytes());
+    assert_eq!(
+        profile.active_shape(&document, document.items()[0].id()),
+        Some(ActiveTableShape {
+            axes: [
+                Some(ActiveAxisSites {
+                    sites: vec![0],
+                    stored_count: 2,
+                    termination: AxisTermination::Repeated,
+                }),
+                Some(ActiveAxisSites {
+                    sites: vec![0],
+                    stored_count: 3,
+                    termination: AxisTermination::Repeated,
+                }),
+                Some(ActiveAxisSites {
+                    sites: vec![0, 1],
+                    stored_count: 2,
+                    termination: AxisTermination::Capacity,
+                }),
+            ],
+        })
+    );
+}
+
+// Body review markers and native bounds protect editing, not the table's active shape.
+#[test]
+fn active_shape_does_not_filter_body_states_or_out_of_limit_values() {
+    let xml = String::from_utf8(active_mixture_configuration())
+        .unwrap()
+        .replace(
+            "<Cell Site=\"0,0,0\">.81</Cell>",
+            "<Cell Site=\"0,0,0\" State=\"4\">.005</Cell>",
+        )
+        .replace(
+            "<Cell Site=\"1,0,0\">.82</Cell>",
+            "<Cell Site=\"1,0,0\" State=\"future\">.82</Cell>",
+        );
+    let (document, profile) = bind_active_mixture(xml.as_bytes());
+    let item = &document.items()[0];
+    let shape = profile.active_shape(&document, item.id()).unwrap();
+    assert_eq!(shape.axes[0].as_ref().unwrap().sites, vec![0, 1]);
+    assert_eq!(shape.axes[1].as_ref().unwrap().sites, vec![0, 1]);
+    assert_eq!(shape.axes[2].as_ref().unwrap().sites, vec![0, 1]);
+    assert!(profile.native_input(&item.cells()[0], ".005").is_err());
+    assert!(profile.native_input(&item.cells()[1], ".82").is_err());
+    assert_eq!(
+        CalibrationSession::new(document).build_export().unwrap(),
+        xml.as_bytes()
+    );
+}
+
+// Inventing a mandatory dimension fabricates table sites that the package never declared.
+#[test]
+fn active_shape_keeps_undeclared_y_and_z_absent() {
+    let document = CalibrationDocument::load(
+        &synthetic::common_table_configuration(),
+        "synthetic-active-dimensions",
+    )
+    .unwrap();
+    let profile = PackageUnits::from_bytes(
+        &synthetic::package_from_xml(&synthetic::common_table_definition()),
+        "synthetic-active-dimensions-package",
+    )
+    .unwrap()
+    .bind(&document)
+    .unwrap();
+    let contribution = document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Alternative Fuel.Contribution Efficiency")
+        .unwrap();
+    let shape = profile.active_shape(&document, contribution.id()).unwrap();
+    assert_eq!(shape.axes[0].as_ref().unwrap().sites, vec![0, 1]);
+    assert_eq!(shape.axes[1].as_ref().unwrap().sites, vec![0, 1]);
+    assert_eq!(shape.axes[2], None);
+    let limit = document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Fuel.Timing.Primary.Limit")
+        .unwrap();
+    let shape = profile.active_shape(&document, limit.id()).unwrap();
+    assert_eq!(shape.axes[0].as_ref().unwrap().sites, vec![0, 1]);
+    assert_eq!(shape.axes[1], None);
+    assert_eq!(shape.axes[2], None);
+    let unsupported = document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Alternative Fuel.Compensation")
+        .unwrap();
+    assert_eq!(profile.active_shape(&document, unsupported.id()), None);
+}
+
+// A profile cannot authorize a different source snapshot that happens to reuse the same item ID.
+#[test]
+fn active_shape_rejects_foreign_document_and_unknown_item() {
+    let (document, profile) = bind_active_mixture(&active_mixture_configuration());
+    let foreign_xml = String::from_utf8(active_mixture_configuration())
+        .unwrap()
+        .replace(">.81</Cell>", ">.80</Cell>");
+    let foreign = CalibrationDocument::load(foreign_xml.as_bytes(), "synthetic-foreign").unwrap();
+    assert_eq!(document.items()[0].id(), foreign.items()[0].id());
+    assert_eq!(
+        profile.active_shape(&foreign, foreign.items()[0].id()),
+        None
+    );
+    assert_eq!(profile.active_shape(&document, "unknown-item"), None);
+}
+
+// Hiding cells is unsafe when capacity coverage, native order or axis State is ambiguous.
+#[test]
+fn active_shape_falls_back_for_incomplete_or_ambiguous_axis_storage() {
+    let original = String::from_utf8(active_mixture_configuration()).unwrap();
+    for (before, after) in [
+        ("<Cell Site=\"0,2,1\">.95</Cell>", ""),
+        ("<Cell Site=\"0,2,0\">0</Cell>", ""),
+        (
+            "<Cell Site=\"0,0,0\">3000</Cell><Cell Site=\"1,0,0\">6000</Cell>",
+            "<Cell Site=\"1,0,0\">6000</Cell><Cell Site=\"0,0,0\">3000</Cell>",
+        ),
+        (
+            "<Cell Site=\"0,2,0\">0</Cell>",
+            "<Cell Site=\"0,2,0\" State=\"4\">0</Cell>",
+        ),
+        (
+            "<Cell Site=\"0,2,0\">0</Cell>",
+            "<Cell Site=\"0,2,0\" State=\"future\">0</Cell>",
+        ),
+        (
+            "<Cell Site=\"0,0,1\">1</Cell>",
+            "<Cell Site=\"0,0,1\">0</Cell>",
+        ),
+        (
+            "<Cell Site=\"0,0,1\">1</Cell>",
+            "<Cell Site=\"0,0,1\">2</Cell>",
+        ),
+    ] {
+        assert!(original.contains(before));
+        let xml = original.replace(before, after);
+        let (document, profile) = bind_active_mixture(xml.as_bytes());
+        assert_eq!(
+            profile.active_shape(&document, document.items()[0].id()),
+            None,
+            "unsafe storage: {after}"
+        );
+        assert_eq!(
+            CalibrationSession::new(document).build_export().unwrap(),
+            xml.as_bytes()
+        );
+    }
+}
+
+// A disabled effective pressure plane is one retained native site, not an invented absent Z.
+#[test]
+fn active_shape_keeps_a_constant_pressure_axis_as_one_present_site() {
+    let xml = String::from_utf8(active_mixture_configuration())
+        .unwrap()
+        .replace("Alternative Fuel.Mixture Aim", "Engine.Efficiency.Value")
+        .replace("Unit=\"LA\"", "Unit=\"ratio\"")
+        .replace(
+            "<Z><Cells Type=\"enum\" Unit=\"\"><Cell Site=\"0,0,0\">0</Cell><Cell Site=\"0,0,1\">1</Cell>",
+            "<Z><Cells Type=\"f32\" Unit=\"Pa\"><Cell Site=\"0,0,0\" State=\"0\">5000</Cell><Cell Site=\"0,0,1\">5000</Cell>",
+        );
+    let document = CalibrationDocument::load(xml.as_bytes(), "synthetic-constant-z").unwrap();
+    let profile = PackageUnits::from_bytes(
+        &synthetic::package_from_xml(synthetic::DEFINITION_XML),
+        "synthetic-constant-z-package",
+    )
+    .unwrap()
+    .bind(&document)
+    .unwrap();
+    assert_eq!(
+        profile
+            .active_shape(&document, document.items()[0].id())
+            .unwrap()
+            .axes[2],
+        Some(ActiveAxisSites {
+            sites: vec![0],
+            stored_count: 2,
+            termination: AxisTermination::Repeated,
+        })
+    );
+    assert_eq!(
+        CalibrationSession::new(document).build_export().unwrap(),
+        xml.as_bytes()
+    );
+}
+
+// Empty inferred enum units or an unverified enum definition cannot authorize hiding cells.
+#[test]
+fn active_shape_requires_explicit_enum_metadata_and_verified_domain() {
+    let original = String::from_utf8(active_mixture_configuration()).unwrap();
+    let missing_unit = original.replace(
+        "<Z><Cells Type=\"enum\" Unit=\"\">",
+        "<Z><Cells Type=\"enum\">",
+    );
+    let (document, profile) = bind_active_mixture(missing_unit.as_bytes());
+    assert_eq!(
+        profile.active_shape(&document, document.items()[0].id()),
+        None
+    );
+
+    let document =
+        CalibrationDocument::load(original.as_bytes(), "synthetic-unknown-switch").unwrap();
+    let definition = synthetic::alternative_mixture_definition().replace(
+        "<EnumItem Name=\"B\" Value=\"1\"/>",
+        "<EnumItem Name=\"C\" Value=\"1\"/>",
+    );
+    let profile = PackageUnits::from_bytes(
+        &synthetic::package_from_xml(&definition),
+        "synthetic-unknown-domain-package",
+    )
+    .unwrap()
+    .bind(&document)
+    .unwrap();
+    assert_eq!(
+        profile.active_shape(&document, document.items()[0].id()),
+        None
+    );
+}
+
+// Invalid data past a reset breakpoint must be rejected, never interpreted as spare capacity.
+#[test]
+fn active_shape_invalid_tail_and_structural_metadata_fail_closed() {
+    let original = String::from_utf8(active_mixture_configuration()).unwrap();
+    let package = PackageUnits::from_bytes(
+        &synthetic::package_from_xml(&synthetic::alternative_mixture_definition()),
+        "synthetic-invalid-tail-package",
+    )
+    .unwrap();
+    for invalid in ["NaN", "inf", "1e100", "1e-100"] {
+        for before in [
+            "<Cell Site=\"0,2,0\">0</Cell>",
+            "<Cell Site=\"0,2,1\">.95</Cell>",
+        ] {
+            let start = before.find('>').unwrap() + 1;
+            let after = format!("{}{invalid}</Cell>", &before[..start]);
+            let xml = original.replace(before, &after);
+            let document =
+                CalibrationDocument::load(xml.as_bytes(), "synthetic-invalid-tail").unwrap();
+            assert!(
+                package.bind(&document).is_err(),
+                "invalid native value {invalid} was accepted"
+            );
+        }
+    }
+    for (before, after) in [
+        (
+            "<Body><Cells Type=\"f32\" Unit=\"LA\">",
+            "<Body><Cells Type=\"f64\" Unit=\"LA\">",
+        ),
+        (
+            "<Y><Cells Type=\"f32\" Unit=\"Pa\">",
+            "<Y><Cells Type=\"f32\" Unit=\"ratio\">",
+        ),
+        (
+            "<Cell Site=\"0,2,0\">0</Cell>",
+            "<Cell Site=\"1,2,0\">0</Cell>",
+        ),
+    ] {
+        let xml = original.replace(before, after);
+        let document =
+            CalibrationDocument::load(xml.as_bytes(), "synthetic-structural-mismatch").unwrap();
+        assert!(
+            package.bind(&document).is_err(),
+            "mismatched metadata/coordinates were accepted"
+        );
+    }
+}
+
+// Mandatory Y/Z assumptions or body-driven axis guesses leave these common map families native.
+#[test]
+fn p3_common_map_shapes_bind_without_inventing_missing_axes_or_changing_values() {
+    let xml = synthetic::common_table_configuration();
+    let document = CalibrationDocument::load(&xml, "synthetic-common-maps").unwrap();
+    let profile = PackageUnits::from_bytes(
+        &synthetic::package_from_xml(&synthetic::common_table_definition()),
+        "synthetic-common-package",
+    )
+    .unwrap()
+    .bind(&document)
+    .unwrap();
+    let item = |name| {
+        document
+            .items()
+            .iter()
+            .find(|item| item.name() == name)
+            .unwrap()
+    };
+    let contribution = item("Alternative Fuel.Contribution Efficiency");
+    assert!(
+        profile.supports_item(contribution),
+        "a verified two-dimensional Contribution map must bind without a Z axis"
+    );
+    assert_eq!(contribution.axes().len(), 2);
+    assert_eq!(profile.table_label(&contribution.cells()[0], ".5"), "50.0");
+    assert_eq!(
+        profile.display_text(
+            &contribution.cells()[1],
+            contribution.cells()[1].original_text()
+        ),
+        "46.03347182273865"
+    );
+    assert_eq!(
+        profile
+            .native_input(&contribution.cells()[1], "46.03347182273865")
+            .unwrap(),
+        "0.46033472"
+    );
+    assert_eq!(
+        profile.axis_name(contribution, "Y"),
+        Some("Inlet Manifold Pressure")
+    );
+    assert_eq!(profile.slice_label(contribution, 0), None);
+    assert_eq!(
+        profile.descending_y_values(contribution).unwrap(),
+        vec![(1, 200000.0), (0, 100000.0)]
+    );
+    let limit = item("Fuel.Timing.Primary.Limit");
+    assert!(profile.supports_item(limit));
+    assert_eq!(limit.axes().len(), 1);
+    assert_eq!(profile.table_label(&limit.cells()[0], "-360"), "360.0");
+    assert_eq!(
+        profile.native_input(&limit.cells()[0], "361").unwrap(),
+        "-361"
+    );
+    assert_eq!(profile.axis_name(limit, "Y"), None);
+    assert_eq!(profile.descending_y_values(limit), None);
+    assert_eq!(profile.slice_label(limit, 0), None);
+    let trim = item("Ignition.Cylinder 1.Trim.Main.Value");
+    assert!(profile.supports_item(trim));
+    assert_eq!(profile.table_label(&trim.cells()[0], "-5"), "5.0");
+    assert_eq!(profile.table_label(&trim.cells()[1], "5"), "-5.0");
+    assert_eq!(profile.axis_name(trim, "Y"), Some("Engine Load"));
+    assert!(profile.native_input(&trim.cells()[2], "5").is_err());
+    let film = item("Fuel.Film.Primary.Fast.Part.Value");
+    assert!(profile.supports_item(film));
+    assert_eq!(profile.table_label(&film.cells()[0], ".5"), "50.0");
+    assert_eq!(profile.native_input(&film.cells()[0], "100").unwrap(), "1");
+    assert!(profile.native_input(&film.cells()[0], "100.1").is_err());
+    let unsupported = item("Alternative Fuel.Compensation");
+    assert!(!profile.supports_item(unsupported));
+    assert_eq!(profile.display_unit(&unsupported.cells()[0]), "ratio");
+    assert_eq!(profile.table_label(&unsupported.cells()[0], "1.05"), "1.05");
+    assert_eq!(profile.axis_name(unsupported, "X"), None);
+    let mut session = CalibrationSession::new(document.clone());
+    for table in document
+        .items()
+        .iter()
+        .filter(|table| profile.supports_item(table))
+    {
+        for cell in table.cells().iter().filter(|cell| cell.is_editable()) {
+            let precise = profile.display_text(cell, cell.original_text());
+            let native = profile.native_input(cell, &precise).unwrap();
+            assert!(
+                !session.stage(cell.id(), &native).unwrap(),
+                "no-op drifted {}/{}",
+                table.name(),
+                cell.id()
+            );
+        }
+    }
+    assert_eq!(session.build_export().unwrap(), xml);
+}
+
+// Omitting the Alternative mixture identity leaves its verified units and A/B maps native.
+#[test]
+fn alternative_mixture_binding_preserves_exact_values_and_declared_axes() {
+    let xml = synthetic::alternative_mixture_configuration();
+    let document = CalibrationDocument::load(&xml, "synthetic-alternative-mixture").unwrap();
+    let package = PackageUnits::from_bytes(
+        &synthetic::package_from_xml(&synthetic::alternative_mixture_definition()),
+        "synthetic-alternative-package",
+    )
+    .unwrap();
+    let profile = package.bind(&document).unwrap();
+    let mixture = document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Alternative Fuel.Mixture Aim")
+        .unwrap();
+    assert!(
+        profile.supports_item(mixture),
+        "the exact Alternative Fuel mixture definition must bind"
+    );
+    let body = &mixture.cells()[1];
+    assert_eq!(profile.display_unit(body), "LA");
+    assert_eq!(profile.table_label(body, body.original_text()), "0.76");
+    assert_eq!(profile.display_text(body, body.original_text()), "0.756");
+    assert_eq!(profile.native_input(body, "0.756").unwrap(), "0.756");
+    assert_eq!(profile.slice_label(mixture, 0).as_deref(), Some("A"));
+    assert_eq!(profile.slice_label(mixture, 1).as_deref(), Some("B"));
+    assert_eq!(
+        profile.descending_y_values(mixture).unwrap(),
+        vec![(1, 200000.0), (0, 100000.0), (2, 0.0)]
+    );
+    for (axis_name, expected, unit) in [("X", "500.0", "rpm"), ("Y", "100.0", "kPa")] {
+        let axis = mixture
+            .axes()
+            .iter()
+            .find(|axis| axis.name() == axis_name)
+            .unwrap();
+        let cell = &axis.cells()[0];
+        assert_eq!(profile.display_text(cell, cell.original_text()), expected);
+        assert_eq!(profile.display_unit(cell), unit);
+        assert!(profile.native_input(cell, "1").is_err());
+    }
+    let mut session = CalibrationSession::new(document.clone());
+    assert!(
+        !session
+            .stage(body.id(), &profile.native_input(body, "0.756").unwrap())
+            .unwrap()
+    );
+    assert_eq!(session.build_export().unwrap(), xml);
+    assert!(
+        session
+            .stage(body.id(), &profile.native_input(body, "0.81").unwrap())
+            .unwrap()
+    );
+    assert_eq!(session.changes().len(), 1);
+    assert!(session.undo());
+    assert_eq!(session.build_export().unwrap(), xml);
+}
+
+// Generic X/Y labels hide the supported physical quantities and must not name unknown axes.
+#[test]
+fn p1_axis_names_follow_only_supported_definition_semantics() {
+    let document = CalibrationDocument::load(
+        &synthetic::alternative_mixture_configuration(),
+        "synthetic-axis-quantities",
+    )
+    .unwrap();
+    let profile = PackageUnits::from_bytes(
+        &synthetic::package_from_xml(&synthetic::alternative_mixture_definition()),
+        "synthetic-axis-package",
+    )
+    .unwrap()
+    .bind(&document)
+    .unwrap();
+    let item = |name| {
+        document
+            .items()
+            .iter()
+            .find(|item| item.name() == name)
+            .unwrap()
+    };
+    let mixture = item("Alternative Fuel.Mixture Aim");
+    assert_eq!(profile.axis_name(mixture, "X"), Some("Engine Speed"));
+    assert_eq!(
+        profile.axis_name(mixture, "Y"),
+        Some("Inlet Manifold Pressure")
+    );
+    assert_eq!(
+        profile.axis_name(item("Ignition.Timing.Main"), "Y"),
+        Some("Engine Load")
+    );
+    assert_eq!(profile.axis_name(mixture, "Z"), None);
+    assert_eq!(profile.axis_name(mixture, "unknown"), None);
+    assert_eq!(profile.axis_name(item("Other.Angle"), "X"), None);
+}
+
+// Reusing one-decimal axis text before whole-RPM formatting would turn this sub-1000 point into1000.
+#[test]
+fn p1_axis_numeric_values_retain_precision_before_any_heading_format() {
+    let xml = String::from_utf8(synthetic::alternative_mixture_configuration())
+        .unwrap()
+        .replace(">6000</Cell>", ">5999.9990234375</Cell>");
+    let document = CalibrationDocument::load(xml.as_bytes(), "synthetic-fractional-speed").unwrap();
+    let profile = PackageUnits::from_bytes(
+        &synthetic::package_from_xml(&synthetic::alternative_mixture_definition()),
+        "synthetic-axis-package",
+    )
+    .unwrap()
+    .bind(&document)
+    .unwrap();
+    let mixture = document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Alternative Fuel.Mixture Aim")
+        .unwrap();
+    let x = mixture
+        .axes()
+        .iter()
+        .find(|axis| axis.name() == "X")
+        .unwrap();
+    let y = mixture
+        .axes()
+        .iter()
+        .find(|axis| axis.name() == "Y")
+        .unwrap();
+    assert_eq!(
+        profile.axis_numeric_value(&x.cells()[1], x.cells()[1].original_text()),
+        Some(999.9998372395834)
+    );
+    assert_eq!(
+        profile.display_text(&x.cells()[1], x.cells()[1].original_text()),
+        "1000.0"
+    );
+    assert_eq!(
+        profile.axis_numeric_value(&y.cells()[1], y.cells()[1].original_text()),
+        Some(200.0)
+    );
+    assert_eq!(
+        profile.axis_numeric_value(&mixture.cells()[0], ".8125"),
+        None
+    );
+    assert_eq!(profile.axis_numeric_value(&x.cells()[0], "NaN"), None);
+    assert_eq!(profile.axis_numeric_value(&x.cells()[0], ""), None);
+    let unrelated = document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Other.Angle")
+        .unwrap();
+    assert_eq!(
+        profile.axis_numeric_value(&unrelated.cells()[0], "3000"),
+        None
+    );
+}
+
+// Limits use the same native f32 boundary as stored values; originals never bypass enabled bounds.
+#[test]
+fn p1_native_quantized_bounds_keep_valid_noop_and_reject_original_outside_limits() {
+    let package = PackageUnits::from_bytes(
+        &synthetic::package_from_xml(&synthetic::alternative_mixture_definition()),
+        "synthetic-alternative-package",
+    )
+    .unwrap();
+    for original in [".01", "0", "-0"] {
+        let mut xml = String::from_utf8(synthetic::alternative_mixture_configuration()).unwrap();
+        let start = xml
+            .find("<Table Name=\"Alternative Fuel.Mixture Aim\">")
+            .unwrap();
+        let alternative = xml[start..].replacen(
+            "<Cell Site=\"1,0,0\">.756</Cell>",
+            &format!("<Cell Site=\"1,0,0\">{original}</Cell>"),
+            1,
+        );
+        xml.replace_range(start.., &alternative);
+        let document =
+            CalibrationDocument::load(xml.as_bytes(), "synthetic-original-boundary").unwrap();
+        let profile = package.bind(&document).unwrap();
+        let mixture = document
+            .items()
+            .iter()
+            .find(|item| item.name() == "Alternative Fuel.Mixture Aim")
+            .unwrap();
+        let original_cell = &mixture.cells()[1];
+        assert!(profile.native_input(&mixture.cells()[0], ".005").is_err());
+        let mut session = CalibrationSession::new(document.clone());
+        assert_eq!(session.build_export().unwrap(), xml.as_bytes());
+        if original == ".01" {
+            let unchanged = profile.native_input(original_cell, ".01").unwrap();
+            assert_eq!(unchanged, "0.01");
+            assert!(!session.stage(original_cell.id(), &unchanged).unwrap());
+            assert!(
+                session
+                    .stage(
+                        original_cell.id(),
+                        &profile.native_input(original_cell, ".8").unwrap()
+                    )
+                    .unwrap()
+            );
+            assert!(session.stage(original_cell.id(), &unchanged).unwrap());
+            assert!(session.changes().is_empty());
+            assert_eq!(session.build_export().unwrap(), xml.as_bytes());
+        } else {
+            assert!(
+                profile.native_input(original_cell, original).is_err(),
+                "original {original} must not bypass explicit native limits"
+            );
+            assert!(profile.native_input(original_cell, "0").is_err());
+            assert!(profile.native_input(original_cell, "-0").is_err());
+            assert_eq!(profile.display_text(original_cell, original), original);
+            assert_eq!(session.build_export().unwrap(), xml.as_bytes());
+        }
+        let protected_xml = xml.replacen(
+            &format!("<Cell Site=\"1,0,0\">{original}</Cell>"),
+            &format!("<Cell Site=\"1,0,0\" State=\"1\">{original}</Cell>"),
+            1,
+        );
+        let protected =
+            CalibrationDocument::load(protected_xml.as_bytes(), "synthetic-protected-reserve")
+                .unwrap();
+        let protected_profile = package.bind(&protected).unwrap();
+        let protected_cell = &protected
+            .items()
+            .iter()
+            .find(|item| item.name() == "Alternative Fuel.Mixture Aim")
+            .unwrap()
+            .cells()[1];
+        assert!(
+            protected_profile
+                .native_input(protected_cell, original)
+                .is_err()
+        );
+    }
+    let zero_allowed = replace_definition_table(
+        &synthetic::alternative_mixture_definition(),
+        "Alternative Fuel.Mixture Aim.Value",
+        |table| {
+            table.replace(
+                "<Min Enabled=\"1\" Value=\".01\"/>",
+                "<Min Enabled=\"1\" Value=\"0\"/>",
+            )
+        },
+    );
+    let document = CalibrationDocument::load(
+        &synthetic::alternative_mixture_configuration(),
+        "synthetic-zero-allowed",
+    )
+    .unwrap();
+    let profile = PackageUnits::from_bytes(
+        &synthetic::package_from_xml(&zero_allowed),
+        "synthetic-zero-allowed",
+    )
+    .unwrap()
+    .bind(&document)
+    .unwrap();
+    let cell = &document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Alternative Fuel.Mixture Aim")
+        .unwrap()
+        .cells()[0];
+    assert_eq!(profile.native_input(cell, "-0").unwrap(), "-0");
+    assert_eq!(profile.native_input(cell, "0").unwrap(), "0");
+}
+
+// Missing bounded fuel projections would leave ratio as raw, round percent input twice,
+// or apply the one-decimal timing label policy to an unrelated lambda quantity.
+#[test]
+fn new_fuel_profiles_keep_percent_inverse_precision_and_lambda_labels() {
+    let xml = synthetic::fuel_configuration();
+    let document = CalibrationDocument::load(&xml, "synthetic-fuel").unwrap();
+    let profile = PackageUnits::from_bytes(synthetic::PACKAGE, "synthetic-package")
+        .unwrap()
+        .bind(&document)
+        .unwrap();
+    let efficiency = document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Engine.Efficiency.Value")
+        .unwrap();
+    assert!(
+        profile.supports_item(efficiency),
+        "verified efficiency definition must bind"
+    );
+    let cell = efficiency.cells()[1].clone();
+    assert_eq!(profile.display_unit(&cell), "%");
+    assert_eq!(
+        profile.display_text(&cell, cell.original_text()),
+        "46.03347182273865"
+    );
+    assert_eq!(profile.table_label(&cell, cell.original_text()), "46.0");
+    let unchanged = profile.native_input(&cell, "46.03347182273865").unwrap();
+    let mut session = CalibrationSession::new(document.clone());
+    assert!(!session.stage(cell.id(), &unchanged).unwrap());
+    assert_eq!(session.build_export().unwrap(), xml);
+    let changed = profile.native_input(&cell, "50").unwrap();
+    assert_eq!(changed, "0.5");
+    assert!(session.stage(cell.id(), &changed).unwrap());
+    let expected = String::from_utf8(xml.clone())
+        .unwrap()
+        .replacen(".4603347182273865", "0.5", 1);
+    assert_eq!(session.build_export().unwrap(), expected.as_bytes());
+    assert!(session.undo());
+    assert_eq!(session.build_export().unwrap(), xml);
+    let mixture = document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Fuel.Mixture Aim.Main")
+        .unwrap();
+    assert!(profile.supports_item(mixture));
+    assert_eq!(profile.display_unit(&mixture.cells()[0]), "LA");
+    assert_eq!(profile.table_label(&mixture.cells()[0], ".75"), "0.75");
+    assert_eq!(profile.table_label(&mixture.cells()[1], ".756"), "0.76");
+    assert_eq!(profile.display_text(&mixture.cells()[1], ".756"), "0.756");
+    assert_eq!(
+        profile.native_input(&mixture.cells()[0], "0.81").unwrap(),
+        "0.81"
+    );
+    for name in ["Other.Ratio", "Other.Lambda"] {
+        let item = document
+            .items()
+            .iter()
+            .find(|item| item.name() == name)
+            .unwrap();
+        assert!(!profile.supports_item(item));
+        assert_eq!(profile.table_label(&item.cells()[0], ".756"), "0.756");
+    }
+}
+
+fn replace_definition_table(
+    xml: &str,
+    semantic: &str,
+    replacement: impl FnOnce(&str) -> String,
+) -> String {
+    let parsed = roxmltree::Document::parse(xml).unwrap();
+    let table = parsed
+        .descendants()
+        .find(|node| {
+            node.is_element()
+                && node.tag_name().name() == "BuiltIn.Table"
+                && node.children().any(|child| {
+                    child.is_element()
+                        && child.tag_name().name() == "Properties"
+                        && child.attribute("ItemValue") == Some(semantic)
+                })
+        })
+        .unwrap();
+    let range = table.range();
+    let mut result = xml.to_owned();
+    result.replace_range(range.clone(), &replacement(&xml[range]));
+    result
+}
+
+fn replace_stored_table(xml: &str, name: &str, replacement: impl FnOnce(&str) -> String) -> String {
+    let parsed = roxmltree::Document::parse(xml).unwrap();
+    let table = parsed
+        .descendants()
+        .find(|node| {
+            node.is_element()
+                && node.tag_name().name() == "Table"
+                && node.attribute("Name") == Some(name)
+        })
+        .unwrap();
+    let range = table.range();
+    let mut result = xml.to_owned();
+    result.replace_range(range.clone(), &replacement(&xml[range]));
+    result
+}
+
+// Missing dimensions cannot absorb stored coordinates or silently ignore an extra declared axis.
+#[test]
+fn p3_absent_dimension_coordinates_and_axis_sets_are_guarded() {
+    let source = String::from_utf8(synthetic::common_table_configuration()).unwrap();
+    let definition = synthetic::common_table_definition();
+    let package = PackageUnits::from_bytes(
+        &synthetic::package_from_xml(&definition),
+        "synthetic-shape-guard",
+    )
+    .unwrap();
+    for body_site in ["1,1,0", "1,0,1"] {
+        let invalid = replace_stored_table(&source, "Fuel.Timing.Primary.Limit", |table| {
+            table.replace(
+                "<Cell Site=\"1,0,0\">-240</Cell>",
+                &format!("<Cell Site=\"{body_site}\">-240</Cell>"),
+            )
+        });
+        let document =
+            CalibrationDocument::load(invalid.as_bytes(), "synthetic-nonzero-absent-coordinate")
+                .unwrap();
+        assert!(
+            package.bind(&document).is_err(),
+            "accepted absent-dimension body site {body_site}"
+        );
+    }
+    for (table_name, extra) in [
+        (
+            "Fuel.Timing.Primary.Limit",
+            "<Y><Cells Type=\"f32\" Unit=\"Pa\"><Cell Site=\"0,0,0\">100000</Cell></Cells></Y>",
+        ),
+        (
+            "Alternative Fuel.Contribution Efficiency",
+            "<Z><Cells Type=\"enum\" Unit=\"\"><Cell Site=\"0,0,0\">0</Cell></Cells></Z>",
+        ),
+    ] {
+        let invalid = replace_stored_table(&source, table_name, |table| {
+            table.replacen("<Body>", &(extra.to_owned() + "<Body>"), 1)
+        });
+        let document =
+            CalibrationDocument::load(invalid.as_bytes(), "synthetic-extra-axis").unwrap();
+        assert!(
+            package.bind(&document).is_err(),
+            "accepted extra axis for {table_name}"
+        );
+    }
+    for axis_name in ["X", "Y"] {
+        let invalid = replace_stored_table(
+            &source,
+            "Alternative Fuel.Contribution Efficiency",
+            |table| {
+                let start = table.find(&format!("<{axis_name}>")).unwrap();
+                let end = table.find(&format!("</{axis_name}>")).unwrap() + axis_name.len() + 3;
+                let mut result = table.to_owned();
+                result.replace_range(start..end, "");
+                result
+            },
+        );
+        let document =
+            CalibrationDocument::load(invalid.as_bytes(), "synthetic-missing-axis").unwrap();
+        assert!(
+            package.bind(&document).is_err(),
+            "accepted missing {axis_name}"
+        );
+    }
+    for alteration in ["extra", "duplicate"] {
+        let invalid = replace_definition_table(
+            &definition,
+            "Fuel.Timing.Primary.Limit.Value",
+            |table| {
+                if alteration == "extra" {
+                    table.replacen("</Properties>", "<Y MaxSites=\"2\" ItemInput=\"Inlet.Manifold.Pressure.Value\"><Value Type=\"f32\" Unit=\"Pa\"/></Y></Properties>", 1)
+                } else {
+                    let start = table.find("<X ").unwrap();
+                    let end = table.find("</X>").unwrap() + 4;
+                    table.replacen(
+                        "</Properties>",
+                        &(table[start..end].to_owned() + "</Properties>"),
+                        1,
+                    )
+                }
+            },
+        );
+        assert!(
+            PackageUnits::from_bytes(
+                &synthetic::package_from_xml(&invalid),
+                "synthetic-invalid-shape"
+            )
+            .is_err(),
+            "accepted {alteration} package axis"
+        );
+    }
+}
+
+// Named expansion must retain each body's conversion/bounds rather than treating every ratio as efficiency.
+#[test]
+fn p3_all_common_identities_keep_quantity_limits_and_tracking_target_exact() {
+    let source = String::from_utf8(synthetic::common_table_configuration()).unwrap();
+    let definition = synthetic::common_table_definition();
+    let document =
+        CalibrationDocument::load(source.as_bytes(), "synthetic-common-identities").unwrap();
+    let package = PackageUnits::from_bytes(
+        &synthetic::package_from_xml(&definition),
+        "synthetic-common-identities",
+    )
+    .unwrap();
+    let profile = package.bind(&document).unwrap();
+    assert_eq!(
+        document
+            .items()
+            .iter()
+            .filter(|item| profile.supports_item(item))
+            .count(),
+        22
+    );
+    for name in [
+        "Alternative Fuel.Timing.Primary",
+        "Alternative Fuel.Timing.Secondary",
+        "Fuel.Timing.Primary.Main",
+        "Fuel.Timing.Secondary.Main",
+        "Fuel.Timing.Primary.Limit",
+        "Fuel.Timing.Primary.Makeup",
+        "Fuel.Timing.Secondary.Limit",
+        "Fuel.Timing.Secondary.Makeup",
+    ] {
+        let item = document
+            .items()
+            .iter()
+            .find(|item| item.name() == name)
+            .unwrap();
+        assert!(profile.supports_item(item));
+        assert_eq!(profile.display_unit(&item.cells()[0]), "°BTDC");
+        assert_eq!(profile.table_label(&item.cells()[0], "-360"), "360.0");
+        assert!(profile.native_input(&item.cells()[0], "-1").is_err());
+        assert!(profile.native_input(&item.cells()[0], "1441").is_err());
+    }
+    for cylinder in 1..=6 {
+        let name = format!("Ignition.Cylinder {cylinder}.Trim.Main.Value");
+        let item = document
+            .items()
+            .iter()
+            .find(|item| item.name() == name)
+            .unwrap();
+        assert!(profile.supports_item(item));
+        assert_eq!(profile.table_label(&item.cells()[1], "5"), "-5.0");
+        assert!(profile.native_input(&item.cells()[0], "91").is_err());
+    }
+    for name in [
+        "Fuel.Film.Primary.Fast.Part.Value",
+        "Fuel.Film.Secondary.Fast.Part.Value",
+    ] {
+        let item = document
+            .items()
+            .iter()
+            .find(|item| item.name() == name)
+            .unwrap();
+        assert!(profile.supports_item(item));
+        assert_eq!(profile.display_unit(&item.cells()[0]), "%");
+        assert_eq!(profile.native_input(&item.cells()[0], "0").unwrap(), "0");
+        assert!(profile.native_input(&item.cells()[0], "101").is_err());
+    }
+    let without_efficiency =
+        replace_stored_table(&source, "Engine.Efficiency.Value", |_| String::new());
+    let without_efficiency = CalibrationDocument::load(
+        without_efficiency.as_bytes(),
+        "synthetic-non-efficiency-percent",
+    )
+    .unwrap();
+    let other_percent = package.bind(&without_efficiency).unwrap();
+    let error = ecuworkbench_core::tracking::EfficiencyTracker::prepare(
+        &without_efficiency,
+        &other_percent,
+        0,
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.kind(),
+        ecuworkbench_core::tracking::TrackingErrorKind::MissingTable
+    );
+    for (table, old, new) in [
+        (
+            "Alternative Fuel.Contribution Efficiency.Value",
+            "DisplayUnit=\"%\"",
+            "DisplayUnit=\"%Trim\"",
+        ),
+        (
+            "Fuel.Timing.Primary.Main.Value",
+            "ItemInput=\"Inlet.Manifold.Pressure.Value\"",
+            "ItemInput=\"Engine.Load.Normalised.Value\"",
+        ),
+        (
+            "Fuel.Film.Primary.Fast.Part.Value.Value",
+            "<Max Enabled=\"1\"",
+            "<Max Enabled=\"0\"",
+        ),
+    ] {
+        let invalid = replace_definition_table(&definition, table, |table| table.replace(old, new));
+        assert!(
+            PackageUnits::from_bytes(
+                &synthetic::package_from_xml(&invalid),
+                "synthetic-invalid-family"
+            )
+            .is_err()
+        );
+    }
+}
+
+// Recognizing the Alternative name must not bypass the same definition checks as Main.
+#[test]
+fn alternative_mixture_rejects_wrong_definition_and_native_axis_metadata() {
+    let definition = synthetic::alternative_mixture_definition();
+    let xml = synthetic::alternative_mixture_configuration();
+    let document = CalibrationDocument::load(&xml, "synthetic-alternative-guarded").unwrap();
+    for (old, new) in [
+        (
+            "ItemOutput=\"Alternative Fuel.Mixture Aim.Value\"",
+            "ItemOutput=\"Other.Value\"",
+        ),
+        ("Unit=\"LA\"", "Unit=\"deg\""),
+        (
+            "ItemInput=\"Inlet.Manifold.Pressure.Value\"",
+            "ItemInput=\"Ambient.Pressure.Value\"",
+        ),
+        ("EnumID=\"96\"", "EnumID=\"97\""),
+        ("DisplayDPS=\"2\"", "DisplayDPS=\"1\""),
+    ] {
+        let invalid =
+            replace_definition_table(&definition, "Alternative Fuel.Mixture Aim.Value", |table| {
+                assert!(table.contains(old));
+                table.replace(old, new)
+            });
+        assert!(
+            PackageUnits::from_bytes(
+                &synthetic::package_from_xml(&invalid),
+                "synthetic-invalid-alternative"
+            )
+            .is_err(),
+            "accepted {old} -> {new}"
+        );
+    }
+    let package = PackageUnits::from_bytes(
+        &synthetic::package_from_xml(&definition),
+        "synthetic-alternative",
+    )
+    .unwrap();
+    assert!(package.bind(&document).is_ok());
+    let mut wrong_z = String::from_utf8(xml).unwrap();
+    let start = wrong_z
+        .find("<Table Name=\"Alternative Fuel.Mixture Aim\">")
+        .unwrap();
+    let alternate = wrong_z[start..].replacen(
+        "<Cells Type=\"enum\" Unit=\"\">",
+        "<Cells Type=\"f32\" Unit=\"\">",
+        1,
+    );
+    wrong_z.replace_range(start.., &alternate);
+    let mismatched =
+        CalibrationDocument::load(wrong_z.as_bytes(), "synthetic-wrong-alternative-z").unwrap();
+    assert!(package.bind(&mismatched).is_err());
+}
+
+// A percentage inverse must reject nonzero loss even if division underflows in f64,
+// and must preserve signed zero when the explicitly supplied native bounds include it.
+#[test]
+fn percent_inverse_rejects_underflow_and_preserves_signed_zero_at_native_boundary() {
+    let definition = replace_definition_table(
+        synthetic::DEFINITION_XML,
+        "Engine.Efficiency.Value.Value",
+        |table| {
+            table.replace(
+                "<Min Enabled=\"1\" Value=\".1\"/>",
+                "<Min Enabled=\"1\" Value=\"-1\"/>",
+            )
+        },
+    );
+    let xml = String::from_utf8(synthetic::fuel_configuration())
+        .unwrap()
+        .replacen(">.8125</Cell>", ">-0</Cell>", 1);
+    let document = CalibrationDocument::load(xml.as_bytes(), "synthetic-zero").unwrap();
+    let package = PackageUnits::from_bytes(
+        &synthetic::package_from_xml(&definition),
+        "synthetic-zero-package",
+    )
+    .unwrap();
+    let profile = package.bind(&document).unwrap();
+    let cell = document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Engine.Efficiency.Value")
+        .unwrap()
+        .cells()[0]
+        .clone();
+    assert_eq!(profile.display_text(&cell, cell.original_text()), "-0");
+    for invalid in [
+        "1e-323", "1e-400", "1e-100", "1e400", "NaN", "inf", "1,2", "&#49;", "  ", "\u{a0}0",
+    ] {
+        assert!(
+            profile.native_input(&cell, invalid).is_err(),
+            "accepted lossy/invalid percent {invalid:?}"
+        );
+    }
+    let unchanged = profile.native_input(&cell, "-0.000").unwrap();
+    assert_eq!(unchanged, "-0");
+    let mut session = CalibrationSession::new(document);
+    assert!(!session.stage(cell.id(), &unchanged).unwrap());
+    assert_eq!(session.build_export().unwrap(), xml.as_bytes());
+    assert_eq!(profile.native_input(&cell, "0").unwrap(), "0");
+}
+
+// Package-bound enum and physical axes must never become writable through conversion.
+#[test]
+fn all_supported_axes_and_protected_fuel_cells_remain_inspection_only() {
+    let xml = String::from_utf8(synthetic::fuel_configuration())
+        .unwrap()
+        .replacen(
+            "<Cell Site=\"1,0,0\">.4603347182273865",
+            "<Cell Site=\"1,0,0\" State=\"1\">.4603347182273865",
+            1,
+        );
+    let document = CalibrationDocument::load(xml.as_bytes(), "synthetic-protected").unwrap();
+    let profile = PackageUnits::from_bytes(synthetic::PACKAGE, "synthetic")
+        .unwrap()
+        .bind(&document)
+        .unwrap();
+    for item in document
+        .items()
+        .iter()
+        .filter(|item| profile.supports_item(item))
+    {
+        for axis in item.axes() {
+            assert!(
+                profile.native_input(&axis.cells()[0], "1").is_err(),
+                "writable {}/{}",
+                item.name(),
+                axis.name()
+            );
+        }
+    }
+    let efficiency = document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Engine.Efficiency.Value")
+        .unwrap();
+    let protected = &efficiency.cells()[1];
+    assert_eq!(
+        profile.display_text(protected, protected.original_text()),
+        "46.03347182273865"
+    );
+    assert!(profile.native_input(protected, "50").is_err());
+    let editable = &efficiency.cells()[0];
+    for invalid in ["9", "201", "NaN", "1e100", "1e-100", "1,0"] {
+        assert!(profile.native_input(editable, invalid).is_err());
+    }
+    assert_eq!(profile.native_input(editable, "10").unwrap(), "0.1");
+    assert_eq!(profile.native_input(editable, "200").unwrap(), "2");
+    let mixture = document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Fuel.Mixture Aim.Main")
+        .unwrap();
+    for invalid in [".001", "5.001", "NaN", "1e-100", "1e100"] {
+        assert!(profile.native_input(&mixture.cells()[0], invalid).is_err());
+    }
+    assert_eq!(
+        CalibrationSession::new(document).build_export().unwrap(),
+        xml.as_bytes()
+    );
+}
+
+// Sorting uses unrounded physical headings, keeps reserves, and derives A/B from actual enum values.
+#[test]
+fn verified_heading_queries_keep_reserves_ties_and_actual_enum_values() {
+    let xml = synthetic::fuel_configuration();
+    let document = CalibrationDocument::load(&xml, "synthetic-headings").unwrap();
+    let package = PackageUnits::from_bytes(synthetic::PACKAGE, "synthetic").unwrap();
+    let profile = package.bind(&document).unwrap();
+    let main = document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Ignition.Timing.Main")
+        .unwrap();
+    assert_eq!(
+        profile.descending_y_values(main).unwrap(),
+        vec![(1, 0.4), (0, 0.2)]
+    );
+    assert_eq!(profile.slice_label(main, 0).as_deref(), Some("A"));
+    assert_eq!(profile.slice_label(main, 1).as_deref(), Some("B"));
+    assert_eq!(profile.slice_label(main, 2), None);
+    let efficiency = document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Engine.Efficiency.Value")
+        .unwrap();
+    assert_eq!(
+        profile.descending_y_values(efficiency).unwrap(),
+        vec![(1, 200000.0), (0, 100000.0), (2, 0.0)]
+    );
+    assert_eq!(
+        profile.slice_label(efficiency, 0).as_deref(),
+        Some("5.0 kPa a")
+    );
+    assert_eq!(
+        profile.slice_label(efficiency, 1).as_deref(),
+        Some("5.0 kPa a")
+    );
+    assert_eq!(
+        profile.display_text(&efficiency.axes()[1].cells()[1], "200000"),
+        "200.0"
+    );
+    assert_eq!(
+        profile.display_unit(&efficiency.axes()[1].cells()[1]),
+        "kPa"
+    );
+    let swapped = String::from_utf8(xml.clone()).unwrap().replace(
+        "<Cells Type=\"enum\" Unit=\"\"><Cell Site=\"0,0,0\">0</Cell><Cell Site=\"0,0,1\">1</Cell>",
+        "<Cells Type=\"enum\" Unit=\"\"><Cell Site=\"0,0,0\">1.000e0</Cell><Cell Site=\"0,0,1\">0.000e0</Cell>");
+    let swapped = CalibrationDocument::load(swapped.as_bytes(), "synthetic-swapped").unwrap();
+    let bound = package.bind(&swapped).unwrap();
+    let main = swapped
+        .items()
+        .iter()
+        .find(|item| item.name() == "Ignition.Timing.Main")
+        .unwrap();
+    assert_eq!(bound.slice_label(main, 0).as_deref(), Some("B"));
+    assert_eq!(bound.slice_label(main, 1).as_deref(), Some("A"));
+    let unknown = String::from_utf8(xml.clone()).unwrap().replace(
+        "<Cells Type=\"enum\" Unit=\"\"><Cell Site=\"0,0,0\">0</Cell>",
+        "<Cells Type=\"enum\" Unit=\"\"><Cell Site=\"0,0,0\">.999999999999999999999</Cell>",
+    );
+    let unknown = CalibrationDocument::load(unknown.as_bytes(), "synthetic-unknown").unwrap();
+    let bound = package.bind(&unknown).unwrap();
+    let main = unknown
+        .items()
+        .iter()
+        .find(|item| item.name() == "Ignition.Timing.Main")
+        .unwrap();
+    assert_eq!(
+        bound.slice_label(main, 0),
+        None,
+        "near1 token must not be rounded into enum1"
+    );
+    let ties = String::from_utf8(xml.clone()).unwrap().replace(
+        "<Cell Site=\"0,0,0\">100000</Cell><Cell Site=\"0,1,0\">200000</Cell><Cell Site=\"0,2,0\">0</Cell>",
+        "<Cell Site=\"0,0,0\">-0</Cell><Cell Site=\"0,1,0\">0</Cell><Cell Site=\"0,2,0\">-0</Cell>");
+    let ties = CalibrationDocument::load(ties.as_bytes(), "synthetic-ties").unwrap();
+    let bound = package.bind(&ties).unwrap();
+    let efficiency = ties
+        .items()
+        .iter()
+        .find(|item| item.name() == "Engine.Efficiency.Value")
+        .unwrap();
+    assert_eq!(
+        bound
+            .descending_y_values(efficiency)
+            .unwrap()
+            .iter()
+            .map(|(site, _)| *site)
+            .collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+    let unrelated = document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Other.Ratio")
+        .unwrap();
+    assert_eq!(profile.slice_label(unrelated, 0), None);
+    assert_eq!(profile.descending_y_values(unrelated), None);
+    let near = String::from_utf8(xml.clone()).unwrap().replace(
+        "<Cell Site=\"0,0,0\">100000</Cell><Cell Site=\"0,1,0\">200000</Cell>",
+        "<Cell Site=\"0,0,0\">100000</Cell><Cell Site=\"0,1,0\">100000.008</Cell>",
+    );
+    let near = CalibrationDocument::load(near.as_bytes(), "synthetic-unrounded-headings").unwrap();
+    let bound = package.bind(&near).unwrap();
+    let efficiency = near
+        .items()
+        .iter()
+        .find(|item| item.name() == "Engine.Efficiency.Value")
+        .unwrap();
+    assert_eq!(
+        bound.display_text(&efficiency.axes()[1].cells()[0], "100000"),
+        "100.0"
+    );
+    assert_eq!(
+        bound.display_text(&efficiency.axes()[1].cells()[1], "100000.008"),
+        "100.0"
+    );
+    assert_eq!(
+        bound
+            .descending_y_values(efficiency)
+            .unwrap()
+            .iter()
+            .map(|(site, _)| *site)
+            .collect::<Vec<_>>(),
+        vec![1, 0, 2]
+    );
+    assert_eq!(
+        CalibrationSession::new(document).build_export().unwrap(),
+        xml
+    );
+}
+
+// Unknown enum declarations must disable labels without disabling otherwise valid unit conversion.
+#[test]
+fn enum_provenance_and_missing_new_definitions_fail_closed_without_guessing() {
+    let xml = synthetic::fuel_configuration();
+    let document = CalibrationDocument::load(&xml, "synthetic-enums").unwrap();
+    let enum_text = "<EnumTable><Enum ID=\"96\" Name=\"AB Switch State\" Default=\"A\"><EnumItem Name=\"A\" Value=\"0\"/><EnumItem Name=\"B\" Value=\"1\"/></Enum></EnumTable>";
+    for definition in [
+        synthetic::DEFINITION_XML.replace(enum_text, ""),
+        synthetic::DEFINITION_XML.replace(
+            "<EnumItem Name=\"B\" Value=\"1\"/>",
+            "<EnumItem Name=\"B\" Value=\"0\"/>",
+        ),
+        synthetic::DEFINITION_XML.replace(
+            "<EnumItem Name=\"B\" Value=\"1\"/>",
+            "<EnumItem Name=\"Other\" Value=\"1\"/>",
+        ),
+        synthetic::DEFINITION_XML.replace(enum_text, &(enum_text.to_owned() + enum_text)),
+        synthetic::DEFINITION_XML.replace(
+            "<BuiltIn.Channel Name=\"Value\"><Properties><Value Type=\"enum\" EnumID=\"96\"/>",
+            "<BuiltIn.Channel Name=\"Value\"><Properties><Value Type=\"enum\" EnumID=\"97\"/>",
+        ),
+    ] {
+        let package = PackageUnits::from_bytes(
+            &synthetic::package_from_xml(&definition),
+            "synthetic-unverified-enum",
+        )
+        .unwrap();
+        let profile = package.bind(&document).unwrap();
+        let main = document
+            .items()
+            .iter()
+            .find(|item| item.name() == "Ignition.Timing.Main")
+            .unwrap();
+        assert_eq!(profile.slice_label(main, 0), None);
+        assert_eq!(profile.display_text(&main.cells()[0], "-25"), "25");
+    }
+    let timing_only = replace_definition_table(
+        synthetic::DEFINITION_XML,
+        "Engine.Efficiency.Value.Value",
+        |_| String::new(),
+    );
+    let timing_only = replace_definition_table(&timing_only, "Fuel.Mixture Aim.Main.Value", |_| {
+        String::new()
+    });
+    let timing_only = timing_only.replace(enum_text, "");
+    let package = PackageUnits::from_bytes(
+        &synthetic::package_from_xml(&timing_only),
+        "synthetic-old-profile",
+    )
+    .unwrap();
+    let old = CalibrationDocument::load(synthetic::CONFIGURATION, "synthetic-old").unwrap();
+    assert!(
+        package.bind(&old).is_ok(),
+        "older two-table definitions retain unit compatibility"
+    );
+    assert!(
+        package.bind(&document).is_err(),
+        "a present new table must not silently inherit missing metadata"
+    );
+}
+
+// Exact named definitions must reject invalid output/axis/type/unit/precision/limits instead of falling back.
+#[test]
+fn supported_fuel_definition_metadata_and_native_shape_are_guarded() {
+    let xml = synthetic::fuel_configuration();
+    let document = CalibrationDocument::load(&xml, "synthetic-guarded").unwrap();
+    for (old, new) in [
+        (
+            "ItemOutput=\"Engine.Efficiency.Value.Value\"",
+            "ItemOutput=\"Other.Value\"",
+        ),
+        (
+            "<Value Type=\"f32\" Unit=\"ratio\"/>",
+            "<Value Type=\"f32\" Unit=\"%Trim\"/>",
+        ),
+        (
+            "ItemInput=\"Inlet.Manifold.Pressure.Value\"",
+            "ItemInput=\"Other.Pressure.Value\"",
+        ),
+        (
+            "ItemInput=\"Ambient.Pressure.Value\"",
+            "ItemInput=\"Other.Ambient.Value\"",
+        ),
+        (
+            "DisplayUnit=\"%\" DisplayDPS=\"1\"",
+            "DisplayUnit=\"%\" DisplayDPS=\"2\"",
+        ),
+        (
+            "<Min Enabled=\"1\" Value=\".1\"/>",
+            "<Min Enabled=\"0\" Value=\".1\"/>",
+        ),
+        (
+            "<Min Enabled=\"1\" Value=\".1\"/>",
+            "<Min Enabled=\"1\" Value=\"3\"/>",
+        ),
+        ("MaxSites=\"3\"", "MaxSites=\"0\""),
+    ] {
+        let invalid = replace_definition_table(
+            synthetic::DEFINITION_XML,
+            "Engine.Efficiency.Value.Value",
+            |table| {
+                assert!(table.contains(old));
+                table.replace(old, new)
+            },
+        );
+        assert!(
+            PackageUnits::from_bytes(&synthetic::package_from_xml(&invalid), "synthetic-invalid")
+                .is_err(),
+            "accepted {old} -> {new}"
+        );
+    }
+    for (old, new) in [
+        ("EnumID=\"96\"", "EnumID=\"97\""),
+        ("DisplayDPS=\"2\"", "DisplayDPS=\"1\""),
+        (
+            "<DefaultLocale DisplayDPS=\"2\"/>",
+            "<DefaultLocale DisplayUnit=\"AFR\" DisplayDPS=\"2\"/>",
+        ),
+    ] {
+        let invalid = replace_definition_table(
+            synthetic::DEFINITION_XML,
+            "Fuel.Mixture Aim.Main.Value",
+            |table| table.replace(old, new),
+        );
+        assert!(
+            PackageUnits::from_bytes(
+                &synthetic::package_from_xml(&invalid),
+                "synthetic-invalid-mixture"
+            )
+            .is_err()
+        );
+    }
+    let package = PackageUnits::from_bytes(synthetic::PACKAGE, "synthetic").unwrap();
+    let duplicate = replace_definition_table(
+        synthetic::DEFINITION_XML,
+        "Engine.Efficiency.Value.Value",
+        |table| table.to_owned() + table,
+    );
+    assert!(
+        PackageUnits::from_bytes(
+            &synthetic::package_from_xml(&duplicate),
+            "synthetic-duplicate"
+        )
+        .is_err()
+    );
+    let wrong_pressure =
+        synthetic::DEFINITION_XML.replace("DisplayUnit=\"kPa\"", "DisplayUnit=\"PSI\"");
+    assert!(
+        PackageUnits::from_bytes(
+            &synthetic::package_from_xml(&wrong_pressure),
+            "synthetic-wrong-pressure"
+        )
+        .is_err()
+    );
+    for invalid in [
+        String::from_utf8(xml.clone()).unwrap().replace(
+            "<Cells Type=\"f32\" Unit=\"LA\">",
+            "<Cells Type=\"f32\" Unit=\"AFR\">",
+        ),
+        String::from_utf8(xml.clone())
+            .unwrap()
+            .replace("<Cell Site=\"0,2,0\">", "<Cell Site=\"0,3,0\">"),
+        String::from_utf8(xml.clone())
+            .unwrap()
+            .replace(">.4603347182273865</Cell>", ">NaN</Cell>"),
+        String::from_utf8(xml.clone()).unwrap().replacen(
+            "<Y><Cells Type=\"f32\" Unit=\"Pa\">",
+            "<Y><Cells Type=\"f32\" Unit=\"ratio\">",
+            1,
+        ),
+    ] {
+        let invalid =
+            CalibrationDocument::load(invalid.as_bytes(), "synthetic-invalid-cfg").unwrap();
+        assert!(package.bind(&invalid).is_err());
+    }
+    assert!(package.bind(&document).is_ok());
+    let encoded = PackageUnits::from_bytes(
+        &synthetic::package_from_xml(synthetic::DEFINITION_XML),
+        "synthetic-stored-xz",
+    )
+    .unwrap();
+    assert_eq!(
+        encoded.definition_hash(),
+        package.definition_hash(),
+        "synthetic encoder and frozen bytes must describe the same complete definition"
+    );
+}
+
+// A capacity-sized stored efficiency table must retain reserve axes/duplicate slices
+// and a final-site edit must leave every other original byte untouched.
+#[test]
+fn full_synthetic_efficiency_capacity_retains_all_sites_and_last_cell_precision() {
+    let definition = replace_definition_table(
+        synthetic::DEFINITION_XML,
+        "Engine.Efficiency.Value.Value",
+        |table| {
+            table
+                .replace("X MaxSites=\"2\"", "X MaxSites=\"40\"")
+                .replace("Y MaxSites=\"3\"", "Y MaxSites=\"24\"")
+                .replace("Z MaxSites=\"2\"", "Z MaxSites=\"6\"")
+        },
+    );
+    let mut xml = String::from(
+        "<Configuration Synthetic=\"true\"><Table Name=\"Engine.Efficiency.Value\"><X><Cells Type=\"f32\" Unit=\"deg/s\">",
+    );
+    for x in 0..40 {
+        xml.push_str(&format!(
+            "<Cell Site=\"{x},0,0\">{}</Cell>",
+            if x == 39 { 0 } else { x * 3000 }
+        ));
+    }
+    xml.push_str("</Cells></X><Y><Cells Type=\"f32\" Unit=\"Pa\">");
+    for y in 0..24 {
+        xml.push_str(&format!(
+            "<Cell Site=\"0,{y},0\">{}</Cell>",
+            if y == 23 { 0 } else { y * 10000 }
+        ));
+    }
+    xml.push_str("</Cells></Y><Z><Cells Type=\"f32\" Unit=\"Pa\">");
+    for z in 0..6 {
+        xml.push_str(&format!("<Cell Site=\"0,0,{z}\">5000</Cell>"));
+    }
+    xml.push_str("</Cells></Z><Body><Cells Type=\"f32\" Unit=\"ratio\">");
+    for z in 0..6 {
+        for y in 0..24 {
+            for x in 0..40 {
+                let value = if [x, y, z] == [39, 23, 5] {
+                    ".4603347182273865"
+                } else {
+                    ".8125"
+                };
+                xml.push_str(&format!("<Cell Site=\"{x},{y},{z}\">{value}</Cell>"));
+            }
+        }
+    }
+    xml.push_str("</Cells></Body></Table></Configuration>");
+    let document = CalibrationDocument::load(xml.as_bytes(), "synthetic-full-capacity").unwrap();
+    let profile = PackageUnits::from_bytes(
+        &synthetic::package_from_xml(&definition),
+        "synthetic-full-package",
+    )
+    .unwrap()
+    .bind(&document)
+    .unwrap();
+    let item = &document.items()[0];
+    assert_eq!(item.cells().len(), 5760);
+    assert_eq!(
+        item.axes()
+            .iter()
+            .map(|axis| axis.cells().len())
+            .collect::<Vec<_>>(),
+        vec![40, 24, 6]
+    );
+    let rows = profile.descending_y_values(item).unwrap();
+    assert_eq!(rows.len(), 24);
+    assert_eq!(rows.first().unwrap().0, 22);
+    assert_eq!(rows[22].0, 0);
+    assert_eq!(rows.last().unwrap().0, 23);
+    for z in 0..6 {
+        assert_eq!(profile.slice_label(item, z).as_deref(), Some("5.0 kPa a"));
+    }
+    let last = item
+        .cells()
+        .iter()
+        .find(|cell| cell.coordinates() == [39, 23, 5])
+        .unwrap()
+        .clone();
+    assert_eq!(
+        profile.display_text(&last, last.original_text()),
+        "46.03347182273865"
+    );
+    let mut session = CalibrationSession::new(document);
+    assert!(
+        !session
+            .stage(
+                last.id(),
+                &profile.native_input(&last, "46.03347182273865").unwrap()
+            )
+            .unwrap()
+    );
+    assert_eq!(session.build_export().unwrap(), xml.as_bytes());
+    assert!(
+        session
+            .stage(last.id(), &profile.native_input(&last, "50").unwrap())
+            .unwrap()
+    );
+    assert_eq!(
+        session.build_export().unwrap(),
+        xml.replacen(".4603347182273865", "0.5", 1).as_bytes()
+    );
+}
+
+// Compact timing labels must round only presentation and retain the exact editing conversion.
+#[test]
+fn timing_table_labels_have_one_decimal_without_rounding_editor_or_unmapped_values() {
+    let xml = String::from_utf8(synthetic::CONFIGURATION.to_vec())
+        .unwrap()
+        .replace(
+            "</Group>",
+            "<Parameter Name=\"Other.Text\"><Cell Type=\"text\">15.56</Cell></Parameter></Group>",
+        );
+    let document = CalibrationDocument::load(xml.as_bytes(), "synthetic.m1cfg").unwrap();
+    let profile = PackageUnits::from_bytes(synthetic::PACKAGE, "synthetic.m1pkg")
+        .unwrap()
+        .bind(&document)
+        .unwrap();
+    let timing = document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Alternative Fuel.Ignition Timing")
+        .unwrap();
+    let cell = &timing.cells()[0];
+    for (native, label, exact) in [
+        ("-15.56", "15.6", "15.56"),
+        ("-16.8125", "16.8", "16.8125"),
+        ("-5", "5.0", "5"),
+        ("-0", "0.0", "0"),
+        ("0", "-0.0", "-0"),
+    ] {
+        assert_eq!(
+            profile.table_label(cell, native),
+            label,
+            "label for {native}"
+        );
+        assert_eq!(
+            profile.display_text(cell, native),
+            exact,
+            "editing text for {native}"
+        );
+    }
+    for invalid in ["NaN", "inf", "1e100", "1e-100", "1,2", "&#49;"] {
+        assert_eq!(
+            profile.table_label(cell, invalid),
+            invalid,
+            "unsupported token {invalid}"
+        );
+    }
+    assert_eq!(
+        profile.table_label(&timing.axes()[0].cells()[0], "3000"),
+        "500.0"
+    );
+    assert_eq!(
+        profile.table_label(&timing.axes()[1].cells()[0], "0.2"),
+        "20.0"
+    );
+    assert_eq!(
+        profile.table_label(&timing.axes()[2].cells()[0], "0.000E+0"),
+        "0.000E+0"
+    );
+    let angle = document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Other.Angle")
+        .unwrap();
+    assert_eq!(profile.table_label(&angle.cells()[0], "-12.56"), "-12.56");
+    let text = document
+        .items()
+        .iter()
+        .find(|item| item.name() == "Other.Text")
+        .unwrap();
+    assert_eq!(profile.table_label(&text.cells()[0], "15.56"), "15.56");
+    assert_eq!(
+        CalibrationSession::new(document).build_export().unwrap(),
+        xml.as_bytes()
+    );
+}
+
+// Raw native degrees must not appear as negative BTDC after an explicit compatible definition link.
+#[test]
+fn package_binding_converts_verified_timing_axes_and_preserves_native_source() {
+    let package = PackageUnits::from_bytes(synthetic::PACKAGE, "synthetic.m1pkg").unwrap();
+    let document = CalibrationDocument::load(synthetic::CONFIGURATION, "synthetic.m1cfg").unwrap();
+    let profile = package.bind(&document).unwrap();
+    assert_eq!(package.project_name(), "Synthetic GPR");
+    assert_eq!(package.firmware_id(), "00000000000000000000000000000001");
+    assert_eq!(package.source_hash().len(), 64);
+    assert_eq!(package.definition_hash().len(), 64);
+    assert_eq!(profile.calibration_hash(), document.source_hash());
+    for table in document
+        .items()
+        .iter()
+        .filter(|item| item.name() != "Other.Angle")
+    {
+        assert!(profile.supports_item(table));
+        let expected = if table.name().starts_with("Alternative") {
+            "5"
+        } else {
+            "25"
+        };
+        assert_eq!(
+            profile.display_text(&table.cells()[0], table.cells()[0].original_text()),
+            expected
+        );
+        assert_eq!(profile.display_unit(&table.cells()[0]), "°BTDC");
+        assert_eq!(profile.native_input(&table.cells()[0], "6").unwrap(), "-6");
+        assert_eq!(
+            profile.display_text(&table.axes()[0].cells()[0], "3000"),
+            "500.0"
+        );
+        assert_eq!(profile.display_unit(&table.axes()[0].cells()[0]), "rpm");
+        assert_eq!(
+            profile.display_text(&table.axes()[1].cells()[0], "2.00000002980232239e-01"),
+            "20.0"
+        );
+        assert_eq!(profile.display_unit(&table.axes()[1].cells()[0]), "%");
+    }
+    let unrelated = &document.items()[0];
+    assert!(!profile.supports_item(unrelated));
+    assert_eq!(
+        profile.display_text(&unrelated.cells()[0], "-12.5"),
+        "-12.5"
+    );
+    assert_eq!(profile.display_unit(&unrelated.cells()[0]), "deg");
+    assert_eq!(
+        CalibrationSession::new(document).build_export().unwrap(),
+        synthetic::CONFIGURATION
+    );
+}
+
+// Package/archive wrappers must resolve the same definition but keep distinct source identities.
+#[test]
+fn both_package_forms_bind_the_same_definition_and_load_file_is_readonly() {
+    let raw = PackageUnits::from_bytes(synthetic::PACKAGE, "synthetic").unwrap();
+    let archive = PackageUnits::from_bytes(synthetic::ARCHIVE, "synthetic-archive").unwrap();
+    assert_eq!(raw.definition_hash(), archive.definition_hash());
+    assert_ne!(raw.source_hash(), archive.source_hash());
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("synthetic.m1pkg");
+    std::fs::write(&path, synthetic::PACKAGE).unwrap();
+    assert_eq!(
+        PackageUnits::load_file(&path).unwrap().source_hash(),
+        raw.source_hash()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), synthetic::PACKAGE);
+}
+
+// Display input must become native history/export values while equivalent display text remains a no-op.
+#[test]
+fn inverse_input_preserves_noop_spelling_signed_zero_and_one_cell_export() {
+    let xml = String::from_utf8(synthetic::CONFIGURATION.to_vec())
+        .unwrap()
+        .replacen(">-5</Cell>", ">-5.00000000000000000e+00</Cell>", 1);
+    let document = CalibrationDocument::load(xml.as_bytes(), "synthetic").unwrap();
+    let package = PackageUnits::from_bytes(synthetic::PACKAGE, "synthetic").unwrap();
+    let profile = package.bind(&document).unwrap();
+    let cell = document.items()[1].cells()[0].clone();
+    let mut session = CalibrationSession::new(document);
+    assert!(
+        !session
+            .stage(cell.id(), &profile.native_input(&cell, "5.000").unwrap())
+            .unwrap()
+    );
+    assert_eq!(session.build_export().unwrap(), xml.as_bytes());
+    session
+        .stage(cell.id(), &profile.native_input(&cell, "6.25").unwrap())
+        .unwrap();
+    let expected = xml.replacen(">-5.00000000000000000e+00</Cell>", ">-6.25</Cell>", 1);
+    assert_eq!(session.build_export().unwrap(), expected.as_bytes());
+    assert_eq!(
+        profile.display_text(&cell, session.value(cell.id()).unwrap()),
+        "6.25"
+    );
+    assert!(session.undo());
+    assert_eq!(session.build_export().unwrap(), xml.as_bytes());
+    assert!(session.redo());
+    assert_eq!(session.build_export().unwrap(), expected.as_bytes());
+    assert_eq!(profile.display_text(&cell, "-0"), "0");
+    assert_eq!(profile.display_text(&cell, "0"), "-0");
+    assert_eq!(profile.native_input(&cell, "0").unwrap(), "-0");
+    assert_eq!(profile.native_input(&cell, "-0").unwrap(), "0");
+}
+
+// Bounds and protection belong to native write conversion, never to display eligibility.
+#[test]
+fn native_limits_nonfinite_protection_and_axis_inputs_are_enforced() {
+    let xml = String::from_utf8(synthetic::CONFIGURATION.to_vec())
+        .unwrap()
+        .replacen(
+            "<Cell Site=\"1,0,0\">-15",
+            "<Cell Site=\"1,0,0\" State=\"1\">-15",
+            1,
+        );
+    let document = CalibrationDocument::load(xml.as_bytes(), "synthetic").unwrap();
+    let profile = PackageUnits::from_bytes(synthetic::PACKAGE, "synthetic")
+        .unwrap()
+        .bind(&document)
+        .unwrap();
+    let table = &document.items()[1];
+    let cell = &table.cells()[0];
+    for invalid in [
+        "90.0001", "-90.0001", "NaN", "inf", "1e100", "1e-100", "", "1,2",
+    ] {
+        assert!(
+            profile.native_input(cell, invalid).is_err(),
+            "accepted {invalid:?}"
+        );
+    }
+    assert_eq!(profile.native_input(cell, "90").unwrap(), "-90");
+    assert_eq!(profile.native_input(cell, "-90").unwrap(), "90");
+    assert_eq!(profile.display_text(&table.cells()[1], "-15"), "15");
+    assert_eq!(profile.display_unit(&table.cells()[1]), "°BTDC");
+    assert!(profile.native_input(&table.cells()[1], "16").is_err());
+    assert!(
+        profile
+            .native_input(&table.axes()[0].cells()[0], "500")
+            .is_err()
+    );
+    assert_eq!(profile.display_unit(&table.axes()[2].cells()[0]), "");
+    assert_eq!(
+        profile.display_text(&table.axes()[2].cells()[0], "0.000E+0"),
+        "0.000E+0"
+    );
+    assert_eq!(
+        CalibrationSession::new(document).build_export().unwrap(),
+        xml.as_bytes()
+    );
+}
+
+// A same-name table with mismatched native metadata or capacities must not inherit a projection.
+#[test]
+fn affected_schema_mismatch_fails_and_binding_identity_tracks_the_snapshot() {
+    let package = PackageUnits::from_bytes(synthetic::PACKAGE, "synthetic").unwrap();
+    let xml = String::from_utf8(synthetic::CONFIGURATION.to_vec()).unwrap();
+    for malformed in [
+        xml.replace("Unit=\"deg\"", "Unit=\"rad\""),
+        xml.replace("Unit=\"ratio\"", "Unit=\"Pa\""),
+        xml.replace("Site=\"1,1,0\"", "Site=\"2,1,0\""),
+        xml.replace(
+            "<Cells Type=\"enum\" Unit=\"\">",
+            "<Cells Type=\"f32\" Unit=\"\">",
+        ),
+    ] {
+        let document =
+            CalibrationDocument::load(malformed.as_bytes(), "synthetic-mismatch").unwrap();
+        assert!(package.bind(&document).is_err());
+    }
+    let first = CalibrationDocument::load(xml.as_bytes(), "synthetic").unwrap();
+    let second = CalibrationDocument::load(
+        xml.replace("-12.5", "-12.6").as_bytes(),
+        "synthetic-changed",
+    )
+    .unwrap();
+    assert_ne!(
+        package.bind(&first).unwrap().identity(),
+        package.bind(&second).unwrap().identity()
+    );
+    let unrelated=CalibrationDocument::load(b"<Configuration><Parameter Name='Other.Angle'><Cell Type='f32' Unit='deg'>-12.5</Cell></Parameter></Configuration>","unrelated").unwrap();
+    assert!(package.bind(&unrelated).is_err());
+}
+
+// Container declarations, checksums and stream end markers must fail before any profile is created.
+#[test]
+fn corrupted_truncated_and_oversized_containers_are_rejected() {
+    for input in [
+        b"<TuneConfig/>".as_slice(),
+        b"",
+        &synthetic::PACKAGE[..10],
+        &synthetic::ARCHIVE[..20],
+    ] {
+        assert!(PackageUnits::from_bytes(input, "bad").is_err());
+    }
+    let mut bad_xz = synthetic::PACKAGE.to_vec();
+    let xz = bad_xz
+        .windows(6)
+        .position(|value| value == b"\xfd7zXZ\0")
+        .unwrap();
+    bad_xz[xz + 35] ^= 1;
+    assert!(
+        PackageUnits::from_bytes(&bad_xz, "checksum")
+            .unwrap_err()
+            .to_string()
+            .contains("XZ")
+    );
+    let mut truncated = synthetic::PACKAGE[..synthetic::PACKAGE.len() - 4].to_vec();
+    let length = (truncated.len() - 12) as u32;
+    truncated[8..12].copy_from_slice(&length.to_be_bytes());
+    assert!(PackageUnits::from_bytes(&truncated, "truncated-stream").is_err());
+    let mut archive = synthetic::ARCHIVE.to_vec();
+    let last = archive.len() - 1;
+    archive[last] ^= 1;
+    assert!(PackageUnits::from_bytes(&archive, "bad-adler").is_err());
+    let mut trailing = synthetic::ARCHIVE.to_vec();
+    trailing.push(99);
+    let length = (trailing.len() - 16) as u32;
+    trailing[12..16].copy_from_slice(&length.to_be_bytes());
+    assert!(
+        PackageUnits::from_bytes(&trailing, "trailing")
+            .unwrap_err()
+            .to_string()
+            .contains("Unbound")
+    );
+    let mut declared = synthetic::ARCHIVE.to_vec();
+    declared[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert!(PackageUnits::from_bytes(&declared, "declared-large").is_err());
+    assert!(PackageUnits::from_bytes(&vec![0; 64 * 1024 * 1024 + 1], "input-large").is_err());
+}
+
+// Decoder limits must reject before allocating declared large dictionaries or unbounded output.
+#[test]
+fn decoder_memory_output_stream_count_and_integrity_requirements_are_bounded() {
+    let memory = PackageUnits::from_bytes(MEMORY_LIMIT_PACKAGE, "large-dictionary")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        memory.contains("needed memory too big for mem_limit_kb"),
+        "{memory}"
+    );
+    let output = PackageUnits::from_bytes(OUTPUT_LIMIT_PACKAGE, "large-output")
+        .unwrap_err()
+        .to_string();
+    assert!(output.contains("32 MiB"), "{output}");
+    assert!(
+        PackageUnits::from_bytes(UNCHECKED_PACKAGE, "no-check")
+            .unwrap_err()
+            .to_string()
+            .contains("no integrity")
+    );
+    let package = |payload: Vec<u8>| {
+        let mut bytes = synthetic::PACKAGE[..8].to_vec();
+        bytes.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        bytes.extend(payload);
+        bytes
+    };
+    let too_many = package(OPAQUE_XZ.repeat(17));
+    assert!(
+        PackageUnits::from_bytes(&too_many, "many-streams")
+            .unwrap_err()
+            .to_string()
+            .contains("more than 16")
+    );
+    let offset = synthetic::PACKAGE
+        .windows(6)
+        .position(|value| value == b"\xfd7zXZ\0")
+        .unwrap();
+    let ambiguous = package(synthetic::PACKAGE[offset..].repeat(2));
+    assert!(
+        PackageUnits::from_bytes(&ambiguous, "ambiguous")
+            .unwrap_err()
+            .to_string()
+            .contains("ambiguous TuneConfig")
+    );
+}
+
+// BEGIN GENERATED SYNTHETIC LIMIT FIXTURES
+const MEMORY_LIMIT_PACKAGE: &[u8] = &[
+    0x4d, 0x6f, 0x00, 0x00, 0x01, 0x00, 0x00, 0x0e, 0x00, 0x00, 0x02, 0xd8, 0xfd, 0x37, 0x7a, 0x58,
+    0x5a, 0x00, 0x00, 0x01, 0x69, 0x22, 0xde, 0x36, 0x02, 0x00, 0x21, 0x01, 0x1e, 0x00, 0x00, 0x00,
+    0x9b, 0x07, 0x51, 0x66, 0xe0, 0x0b, 0x15, 0x02, 0x9a, 0x5d, 0x00, 0x26, 0x9b, 0xbc, 0x00, 0x00,
+    0x14, 0x74, 0x5d, 0x28, 0x23, 0x08, 0x2f, 0x14, 0x5c, 0x32, 0x82, 0xdb, 0xa4, 0xc3, 0xd8, 0x49,
+    0xcb, 0xec, 0x0a, 0x37, 0xe4, 0x55, 0xb4, 0xd9, 0x86, 0x8f, 0x00, 0x46, 0x0c, 0xd9, 0xbb, 0xe2,
+    0x25, 0x54, 0xe2, 0x78, 0x26, 0xec, 0x36, 0x73, 0xa0, 0x24, 0x39, 0x79, 0x7a, 0x5d, 0xab, 0xd1,
+    0x96, 0x03, 0x48, 0x41, 0x1c, 0x27, 0x4d, 0x08, 0xa9, 0xcd, 0xfe, 0xf2, 0x58, 0x8c, 0x32, 0xbe,
+    0xdc, 0x74, 0x85, 0x80, 0x01, 0xd0, 0x29, 0xc8, 0x08, 0x06, 0xc2, 0xe7, 0xdf, 0xc5, 0x8b, 0x1a,
+    0x14, 0x8a, 0x04, 0x3d, 0x36, 0xa6, 0x88, 0x1d, 0x8c, 0x66, 0x23, 0xda, 0xe1, 0x3c, 0x29, 0x4e,
+    0xd5, 0xc9, 0xd1, 0xc6, 0x22, 0x77, 0xbd, 0x79, 0x65, 0xe1, 0x63, 0x99, 0x92, 0x0d, 0x09, 0x0e,
+    0x65, 0xd7, 0xb9, 0xf5, 0xdf, 0xa7, 0x57, 0xf4, 0xf7, 0xb6, 0x82, 0x79, 0x5f, 0x5a, 0x28, 0x57,
+    0x0e, 0x5f, 0x26, 0xd8, 0x41, 0x4b, 0x8d, 0x4d, 0x14, 0x64, 0x5a, 0x30, 0x30, 0xbf, 0x59, 0x03,
+    0xfc, 0x19, 0x7e, 0x4e, 0xb6, 0x2d, 0x6d, 0x48, 0x80, 0x32, 0xce, 0x15, 0xe1, 0x90, 0x81, 0x9d,
+    0x2b, 0x22, 0xea, 0x65, 0x8a, 0xf6, 0xb0, 0x41, 0xb9, 0xc6, 0xb3, 0xbf, 0xe4, 0xb3, 0x8c, 0x9a,
+    0x6c, 0x4d, 0x54, 0xa2, 0x67, 0x61, 0xd3, 0xf9, 0x25, 0x46, 0xce, 0x00, 0x23, 0xa8, 0x3d, 0x02,
+    0x2b, 0xee, 0x23, 0xe0, 0xe1, 0x7b, 0xe5, 0x94, 0x1c, 0xca, 0xc2, 0x00, 0xc5, 0xd8, 0x8b, 0xbf,
+    0x2a, 0xc2, 0x01, 0x65, 0xcc, 0x73, 0x31, 0x4f, 0x83, 0x1b, 0x3a, 0xd0, 0xf6, 0x68, 0xd5, 0xab,
+    0xc2, 0xd5, 0x20, 0xa7, 0x58, 0x5b, 0xde, 0x8f, 0xf0, 0x09, 0xd4, 0x08, 0x3a, 0x3b, 0x02, 0x8e,
+    0xcf, 0x8f, 0x49, 0xb6, 0xb2, 0x67, 0xb5, 0x3d, 0xc0, 0x24, 0x25, 0xf6, 0x4e, 0x0f, 0x40, 0x50,
+    0x5c, 0x15, 0x00, 0x00, 0x22, 0x48, 0x63, 0xd4, 0xc0, 0x9e, 0x5f, 0x6e, 0x82, 0xe1, 0xfc, 0x3f,
+    0x45, 0xbf, 0xbd, 0x0e, 0xf8, 0xfa, 0xb7, 0x73, 0xb3, 0xe7, 0x8a, 0xf6, 0x0e, 0x98, 0xd0, 0x62,
+    0x5c, 0xdb, 0x4b, 0xcf, 0x6b, 0xd4, 0x9c, 0xdb, 0x0e, 0xc1, 0x0d, 0x5a, 0x4f, 0x1a, 0x6e, 0x92,
+    0x61, 0xe2, 0x63, 0x53, 0xeb, 0x77, 0xfc, 0x5c, 0x75, 0xd9, 0x8d, 0x67, 0x45, 0x86, 0x71, 0x99,
+    0x05, 0x9f, 0x18, 0x48, 0x38, 0xfb, 0x2a, 0xa7, 0xee, 0x43, 0x7e, 0x73, 0x05, 0x8f, 0x6d, 0xf1,
+    0x51, 0x66, 0x2f, 0x2c, 0xb4, 0xc7, 0x1a, 0xe5, 0xa5, 0xbe, 0x94, 0x03, 0xf3, 0x19, 0x58, 0xe6,
+    0x2f, 0xb2, 0x6d, 0x54, 0xcf, 0xbc, 0x77, 0x5f, 0xad, 0x61, 0x53, 0x42, 0x4f, 0x5d, 0xef, 0x81,
+    0xbe, 0x5f, 0x55, 0x4f, 0xbb, 0x80, 0x3c, 0xd1, 0xa2, 0xb5, 0x3d, 0x47, 0x49, 0x22, 0x86, 0x37,
+    0x08, 0xad, 0xd0, 0x00, 0x1a, 0x10, 0x12, 0x4b, 0x0a, 0x0b, 0x07, 0xf7, 0xcd, 0x25, 0x98, 0xf1,
+    0xbc, 0x4c, 0x6c, 0x3f, 0xc3, 0x2e, 0xb8, 0x97, 0x22, 0x1c, 0x56, 0x5e, 0x6e, 0x21, 0x40, 0xe6,
+    0x6b, 0xff, 0xf1, 0xbf, 0xc9, 0x1c, 0x28, 0x8c, 0x9d, 0x26, 0x97, 0x2b, 0x0d, 0xd1, 0x9b, 0xfe,
+    0xca, 0xc2, 0x85, 0x3c, 0xc1, 0x5f, 0x3e, 0x88, 0xd3, 0x48, 0x0f, 0x31, 0x8d, 0xcc, 0xda, 0x14,
+    0x30, 0x41, 0x4e, 0x2d, 0x3f, 0x7d, 0x35, 0x50, 0x79, 0xe8, 0x66, 0x76, 0x79, 0x1a, 0x5e, 0x74,
+    0x07, 0xa8, 0x38, 0xed, 0x0f, 0xec, 0xf0, 0xd1, 0xca, 0x44, 0xb9, 0x6d, 0x2a, 0x74, 0x85, 0x20,
+    0xa4, 0x78, 0xc2, 0x94, 0x1f, 0x22, 0x63, 0x15, 0x21, 0x3b, 0x44, 0xbe, 0xac, 0x8a, 0x40, 0xa9,
+    0x51, 0xf8, 0xf0, 0x11, 0x37, 0x64, 0xef, 0x70, 0x12, 0x83, 0x8f, 0x31, 0x65, 0xed, 0x2e, 0xd9,
+    0xe0, 0x45, 0x22, 0x71, 0xd2, 0xac, 0x97, 0x1a, 0xe0, 0xf3, 0x4f, 0x4d, 0xde, 0x5b, 0x7c, 0xde,
+    0x22, 0x86, 0xe2, 0x7c, 0x0c, 0xfe, 0x1d, 0x9c, 0x18, 0xa4, 0xd4, 0x8f, 0xde, 0x30, 0x06, 0x5a,
+    0x17, 0x8c, 0x7f, 0x61, 0xea, 0x42, 0xe0, 0x00, 0x9a, 0x71, 0x02, 0xb4, 0x2a, 0x60, 0x8f, 0xa7,
+    0xec, 0x18, 0x4f, 0x31, 0x72, 0x09, 0xd7, 0x57, 0x77, 0x43, 0x9d, 0xcf, 0x8f, 0x3f, 0x9a, 0xa8,
+    0xf5, 0x9b, 0x49, 0x0b, 0x71, 0x8a, 0xf4, 0x92, 0xa1, 0x84, 0x4f, 0x7e, 0x75, 0x88, 0x3d, 0x9f,
+    0x00, 0xbd, 0x34, 0xe3, 0x95, 0x5f, 0x15, 0x37, 0xef, 0x0b, 0xfb, 0x68, 0x01, 0xc4, 0xb2, 0xb5,
+    0x28, 0x63, 0x2a, 0xed, 0x4d, 0x81, 0xf9, 0xc3, 0xe7, 0x73, 0x1e, 0x21, 0xe5, 0x08, 0x06, 0x64,
+    0xa8, 0xa6, 0x4b, 0xb5, 0x80, 0x16, 0x70, 0x74, 0x32, 0x6b, 0xea, 0xec, 0x64, 0x18, 0x3b, 0xdb,
+    0x58, 0x51, 0x42, 0x11, 0x8a, 0x9d, 0xf6, 0xa3, 0xff, 0x5a, 0x98, 0xc5, 0x00, 0xe6, 0xba, 0x34,
+    0x61, 0x89, 0xce, 0xf1, 0xe0, 0x00, 0x00, 0x00, 0x5b, 0x37, 0x5d, 0x53, 0x00, 0x01, 0xb2, 0x05,
+    0x96, 0x16, 0x00, 0x00, 0x69, 0x88, 0x37, 0xdc, 0x3e, 0x30, 0x0d, 0x8b, 0x02, 0x00, 0x00, 0x00,
+    0x00, 0x01, 0x59, 0x5a,
+];
+const OUTPUT_LIMIT_PACKAGE: &[u8] = &[
+    0x4d, 0x6f, 0x00, 0x00, 0x01, 0x00, 0x00, 0x0e, 0x00, 0x00, 0x13, 0x9c, 0xfd, 0x37, 0x7a, 0x58,
+    0x5a, 0x00, 0x00, 0x01, 0x69, 0x22, 0xde, 0x36, 0x02, 0x00, 0x21, 0x01, 0x0c, 0x00, 0x00, 0x00,
+    0x8f, 0x98, 0x41, 0x9c, 0xff, 0xff, 0x1a, 0x01, 0x75, 0x5d, 0x00, 0x26, 0x9b, 0xbc, 0x00, 0x00,
+    0x0f, 0xa3, 0x6f, 0x83, 0x24, 0x67, 0x31, 0xae, 0x26, 0x8e, 0x89, 0x88, 0x31, 0x1b, 0x4c, 0xc2,
+    0x10, 0xab, 0xb7, 0x94, 0xc6, 0xeb, 0xcc, 0x75, 0x47, 0x47, 0x05, 0x16, 0xa9, 0xa9, 0xb1, 0xe8,
+    0x43, 0xbe, 0x50, 0x34, 0xa0, 0xe6, 0x5c, 0x28, 0xaa, 0x38, 0x29, 0xf7, 0x88, 0x7a, 0x41, 0x0c,
+    0x39, 0x45, 0x9d, 0x06, 0xc5, 0xd8, 0x68, 0xb0, 0x50, 0x08, 0xa3, 0xce, 0xf2, 0x02, 0x11, 0x45,
+    0xf9, 0x36, 0x45, 0xe8, 0x81, 0x48, 0x70, 0xe3, 0x4c, 0xe5, 0xb5, 0x57, 0xe7, 0xc4, 0x96, 0x5b,
+    0xb0, 0x46, 0xca, 0x79, 0xe8, 0xb1, 0x10, 0x3d, 0x21, 0xbb, 0x44, 0x58, 0x00, 0x6c, 0xf9, 0x65,
+    0x72, 0xbd, 0x52, 0xdf, 0xe1, 0xc8, 0xfe, 0x79, 0x21, 0xb5, 0xa8, 0x33, 0x8f, 0x62, 0x84, 0x7d,
+    0x5a, 0x51, 0x62, 0x92, 0x74, 0x49, 0x5c, 0xc4, 0x6d, 0xb2, 0x92, 0xe7, 0xa0, 0xc8, 0xce, 0x07,
+    0x04, 0xee, 0x9f, 0xde, 0xa5, 0x42, 0xcb, 0x88, 0x3f, 0x5c, 0x00, 0x8f, 0xd0, 0x4e, 0xaf, 0x26,
+    0x28, 0x94, 0x71, 0x1f, 0x3d, 0x8f, 0x24, 0xe1, 0x70, 0x9e, 0xa7, 0x23, 0x5f, 0xec, 0x28, 0xcb,
+    0x85, 0xd1, 0x95, 0x98, 0x8a, 0x7e, 0x2a, 0x91, 0xf2, 0x27, 0x75, 0xf7, 0x19, 0xc0, 0x06, 0x98,
+    0x4d, 0x98, 0xfd, 0xd8, 0xaf, 0xd5, 0x90, 0x0f, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31,
+    0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60,
+    0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76,
+    0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74,
+    0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb,
+    0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42,
+    0x90, 0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28,
+    0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83,
+    0x81, 0xc0, 0x65, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f,
+    0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27,
+    0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b,
+    0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcc, 0xd3, 0x56, 0x88, 0x02,
+    0x9f, 0xff, 0x10, 0x01, 0x2b, 0x00, 0xec, 0x73, 0x53, 0xa7, 0xfd, 0xbe, 0xae, 0x7c, 0x31, 0x1a,
+    0x9f, 0xb7, 0x8d, 0x31, 0x6e, 0x70, 0x9e, 0xa7, 0x23, 0x5f, 0xec, 0x28, 0xcb, 0x85, 0xd1, 0x95,
+    0x98, 0x8a, 0x7e, 0x2a, 0x91, 0xf2, 0x27, 0x75, 0xf7, 0x19, 0xc0, 0x06, 0x98, 0x4d, 0x98, 0xfd,
+    0xd8, 0xaf, 0xd5, 0x90, 0x0f, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0,
+    0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce,
+    0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4,
+    0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcd, 0x1e, 0x5b,
+    0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb, 0x2a, 0x6c, 0xdf,
+    0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42, 0x90, 0x13, 0x0e,
+    0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28, 0x46, 0x0f, 0xa9,
+    0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83, 0x81, 0xc0, 0x65,
+    0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d,
+    0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59,
+    0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9,
+    0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53,
+    0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd,
+    0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42, 0x90, 0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71,
+    0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a,
+    0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25, 0x51, 0x0f, 0x3f,
+    0xb2, 0x9f, 0xff, 0x10, 0x01, 0x2b, 0x00, 0xec, 0x73, 0x53, 0xa7, 0xfd, 0xbe, 0xae, 0x7c, 0x31,
+    0x1a, 0x9f, 0xb7, 0x8d, 0x31, 0x6e, 0x70, 0x9e, 0xa7, 0x23, 0x5f, 0xec, 0x28, 0xcb, 0x85, 0xd1,
+    0x95, 0x98, 0x8a, 0x7e, 0x2a, 0x91, 0xf2, 0x27, 0x75, 0xf7, 0x19, 0xc0, 0x06, 0x98, 0x4d, 0x98,
+    0xfd, 0xd8, 0xaf, 0xd5, 0x90, 0x0f, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5,
+    0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba,
+    0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59,
+    0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcd, 0x1e,
+    0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb, 0x2a, 0x6c,
+    0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42, 0x90, 0x13,
+    0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28, 0x46, 0x0f,
+    0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83, 0x81, 0xc0,
+    0x65, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70,
+    0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c,
+    0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08,
+    0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd,
+    0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4,
+    0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42, 0x90, 0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8,
+    0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb,
+    0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25, 0x51, 0x0f,
+    0x3f, 0xb2, 0x9f, 0xff, 0x10, 0x01, 0x2b, 0x00, 0xec, 0x73, 0x53, 0xa7, 0xfd, 0xbe, 0xae, 0x7c,
+    0x31, 0x1a, 0x9f, 0xb7, 0x8d, 0x31, 0x6e, 0x70, 0x9e, 0xa7, 0x23, 0x5f, 0xec, 0x28, 0xcb, 0x85,
+    0xd1, 0x95, 0x98, 0x8a, 0x7e, 0x2a, 0x91, 0xf2, 0x27, 0x75, 0xf7, 0x19, 0xc0, 0x06, 0x98, 0x4d,
+    0x98, 0xfd, 0xd8, 0xaf, 0xd5, 0x90, 0x0f, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05,
+    0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d,
+    0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac,
+    0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcd,
+    0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb, 0x2a,
+    0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42, 0x90,
+    0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28, 0x46,
+    0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83, 0x81,
+    0xc0, 0x65, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1,
+    0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18,
+    0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05,
+    0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9,
+    0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0,
+    0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42, 0x90, 0x13, 0x0e, 0xff, 0x10, 0x93,
+    0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde,
+    0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25, 0x51,
+    0x0f, 0x3f, 0xb2, 0x9f, 0xff, 0x10, 0x01, 0x2b, 0x00, 0xec, 0x73, 0x53, 0xa7, 0xfd, 0xbe, 0xae,
+    0x7c, 0x31, 0x1a, 0x9f, 0xb7, 0x8d, 0x31, 0x6e, 0x70, 0x9e, 0xa7, 0x23, 0x5f, 0xec, 0x28, 0xcb,
+    0x85, 0xd1, 0x95, 0x98, 0x8a, 0x7e, 0x2a, 0x91, 0xf2, 0x27, 0x75, 0xf7, 0x19, 0xc0, 0x06, 0x98,
+    0x4d, 0x98, 0xfd, 0xd8, 0xaf, 0xd5, 0x90, 0x0f, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31,
+    0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60,
+    0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76,
+    0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74,
+    0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb,
+    0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42,
+    0x90, 0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28,
+    0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83,
+    0x81, 0xc0, 0x65, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f,
+    0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27,
+    0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b,
+    0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42,
+    0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b,
+    0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42, 0x90, 0x13, 0x0e, 0xff, 0x10,
+    0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c,
+    0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25,
+    0x51, 0x0f, 0x3f, 0xb2, 0x9f, 0xff, 0x10, 0x01, 0x2b, 0x00, 0xec, 0x73, 0x53, 0xa7, 0xfd, 0xbe,
+    0xae, 0x7c, 0x31, 0x1a, 0x9f, 0xb7, 0x8d, 0x31, 0x6e, 0x70, 0x9e, 0xa7, 0x23, 0x5f, 0xec, 0x28,
+    0xcb, 0x85, 0xd1, 0x95, 0x98, 0x8a, 0x7e, 0x2a, 0x91, 0xf2, 0x27, 0x75, 0xf7, 0x19, 0xc0, 0x06,
+    0x98, 0x4d, 0x98, 0xfd, 0xd8, 0xaf, 0xd5, 0x90, 0x0f, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36,
+    0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad,
+    0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9,
+    0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b,
+    0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80,
+    0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66,
+    0x42, 0x90, 0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95,
+    0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3,
+    0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee,
+    0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1,
+    0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5,
+    0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcd, 0x1e, 0x5b, 0x20,
+    0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb, 0x2a, 0x6c, 0xdf, 0xb5,
+    0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42, 0x90, 0x13, 0x0e, 0xff,
+    0x10, 0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28, 0x46, 0x0f, 0xa9, 0xfc,
+    0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83, 0x81, 0xc0, 0x65, 0xc4,
+    0x25, 0x51, 0x0f, 0x3f, 0xb2, 0x9f, 0xff, 0x10, 0x01, 0x2b, 0x00, 0xec, 0x73, 0x53, 0xa7, 0xfd,
+    0xbe, 0xae, 0x7c, 0x31, 0x1a, 0x9f, 0xb7, 0x8d, 0x31, 0x6e, 0x70, 0x9e, 0xa7, 0x23, 0x5f, 0xec,
+    0x28, 0xcb, 0x85, 0xd1, 0x95, 0x98, 0x8a, 0x7e, 0x2a, 0x91, 0xf2, 0x27, 0x75, 0xf7, 0x19, 0xc0,
+    0x06, 0x98, 0x4d, 0x98, 0xfd, 0xd8, 0xaf, 0xd5, 0x90, 0x0f, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91,
+    0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa,
+    0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe,
+    0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52,
+    0x2b, 0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b,
+    0x80, 0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b,
+    0x66, 0x42, 0x90, 0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff,
+    0x95, 0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85,
+    0xf3, 0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0,
+    0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce,
+    0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4,
+    0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcd, 0x1e, 0x5b,
+    0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb, 0x2a, 0x6c, 0xdf,
+    0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42, 0x90, 0x13, 0x0e,
+    0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28, 0x46, 0x0f, 0xa9,
+    0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83, 0x81, 0xc0, 0x65,
+    0xc4, 0x25, 0x51, 0x0f, 0x3f, 0xb2, 0x9f, 0xff, 0x10, 0x01, 0x2b, 0x00, 0xec, 0x73, 0x53, 0xa7,
+    0xfd, 0xbe, 0xae, 0x7c, 0x31, 0x1a, 0x9f, 0xb7, 0x8d, 0x31, 0x6e, 0x70, 0x9e, 0xa7, 0x23, 0x5f,
+    0xec, 0x28, 0xcb, 0x85, 0xd1, 0x95, 0x98, 0x8a, 0x7e, 0x2a, 0x91, 0xf2, 0x27, 0x75, 0xf7, 0x19,
+    0xc0, 0x06, 0x98, 0x4d, 0x98, 0xfd, 0xd8, 0xaf, 0xd5, 0x90, 0x0f, 0xc4, 0x25, 0x53, 0xf8, 0xf5,
+    0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11,
+    0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58,
+    0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb,
+    0x52, 0x2b, 0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09,
+    0x3b, 0x80, 0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e,
+    0x4b, 0x66, 0x42, 0x90, 0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd,
+    0xff, 0x95, 0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f,
+    0x85, 0xf3, 0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5,
+    0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba,
+    0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59,
+    0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcd, 0x1e,
+    0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb, 0x2a, 0x6c,
+    0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42, 0x90, 0x13,
+    0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28, 0x46, 0x0f,
+    0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83, 0x81, 0xc0,
+    0x65, 0xc4, 0x25, 0x51, 0x0f, 0x3f, 0xb2, 0x9f, 0xff, 0x10, 0x01, 0x2b, 0x00, 0xec, 0x73, 0x53,
+    0xa7, 0xfd, 0xbe, 0xae, 0x7c, 0x31, 0x1a, 0x9f, 0xb7, 0x8d, 0x31, 0x6e, 0x70, 0x9e, 0xa7, 0x23,
+    0x5f, 0xec, 0x28, 0xcb, 0x85, 0xd1, 0x95, 0x98, 0x8a, 0x7e, 0x2a, 0x91, 0xf2, 0x27, 0x75, 0xf7,
+    0x19, 0xc0, 0x06, 0x98, 0x4d, 0x98, 0xfd, 0xd8, 0xaf, 0xd5, 0x90, 0x0f, 0xc4, 0x25, 0x53, 0xf8,
+    0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91,
+    0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52,
+    0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc,
+    0xfb, 0x52, 0x2b, 0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64,
+    0x09, 0x3b, 0x80, 0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f,
+    0x3e, 0x4b, 0x66, 0x42, 0x90, 0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b,
+    0xcd, 0xff, 0x95, 0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0,
+    0x8f, 0x85, 0xf3, 0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05,
+    0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d,
+    0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac,
+    0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcd,
+    0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb, 0x2a,
+    0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42, 0x90,
+    0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28, 0x46,
+    0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83, 0x81,
+    0xc0, 0x65, 0xc4, 0x25, 0x51, 0x0f, 0x3f, 0xb2, 0x9f, 0xff, 0x10, 0x01, 0x2b, 0x00, 0xec, 0x73,
+    0x53, 0xa7, 0xfd, 0xbe, 0xae, 0x7c, 0x31, 0x1a, 0x9f, 0xb7, 0x8d, 0x31, 0x6e, 0x70, 0x9e, 0xa7,
+    0x23, 0x5f, 0xec, 0x28, 0xcb, 0x85, 0xd1, 0x95, 0x98, 0x8a, 0x7e, 0x2a, 0x91, 0xf2, 0x27, 0x75,
+    0xf7, 0x19, 0xc0, 0x06, 0x98, 0x4d, 0x98, 0xfd, 0xd8, 0xaf, 0xd5, 0x90, 0x0f, 0xc4, 0x25, 0x53,
+    0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1,
+    0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66,
+    0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad,
+    0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29,
+    0x64, 0x09, 0x3b, 0x80, 0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa,
+    0x0f, 0x3e, 0x4b, 0x66, 0x42, 0x90, 0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8,
+    0x0b, 0xcd, 0xff, 0x95, 0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56,
+    0xc0, 0x8f, 0x85, 0xf3, 0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31,
+    0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60,
+    0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76,
+    0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74,
+    0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb,
+    0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42,
+    0x90, 0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28,
+    0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83,
+    0x81, 0xc0, 0x65, 0xc4, 0x25, 0x51, 0x0f, 0x3f, 0xb2, 0x9f, 0xff, 0x10, 0x01, 0x2b, 0x00, 0xec,
+    0x73, 0x53, 0xa7, 0xfd, 0xbe, 0xae, 0x7c, 0x31, 0x1a, 0x9f, 0xb7, 0x8d, 0x31, 0x6e, 0x70, 0x9e,
+    0xa7, 0x23, 0x5f, 0xec, 0x28, 0xcb, 0x85, 0xd1, 0x95, 0x98, 0x8a, 0x7e, 0x2a, 0x91, 0xf2, 0x27,
+    0x75, 0xf7, 0x19, 0xc0, 0x06, 0x98, 0x4d, 0x98, 0xfd, 0xd8, 0xaf, 0xd5, 0x90, 0x0f, 0xc4, 0x25,
+    0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c,
+    0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9,
+    0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda,
+    0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8,
+    0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f,
+    0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42, 0x90, 0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59,
+    0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e,
+    0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36,
+    0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad,
+    0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9,
+    0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b,
+    0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80,
+    0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66,
+    0x42, 0x90, 0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95,
+    0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3,
+    0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25, 0x51, 0x0f, 0x3f, 0xb2, 0x9f, 0xff, 0x10, 0x01, 0x2b, 0x00,
+    0xec, 0x73, 0x53, 0xa7, 0xfd, 0xbe, 0xae, 0x7c, 0x31, 0x1a, 0x9f, 0xb7, 0x8d, 0x31, 0x6e, 0x70,
+    0x9e, 0xa7, 0x23, 0x5f, 0xec, 0x28, 0xcb, 0x85, 0xd1, 0x95, 0x98, 0x8a, 0x7e, 0x2a, 0x91, 0xf2,
+    0x27, 0x75, 0xf7, 0x19, 0xc0, 0x06, 0x98, 0x4d, 0x98, 0xfd, 0xd8, 0xaf, 0xd5, 0x90, 0x0f, 0xc4,
+    0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47,
+    0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86,
+    0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7,
+    0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d,
+    0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e,
+    0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42, 0x90, 0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71, 0x78,
+    0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30,
+    0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91,
+    0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa,
+    0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe,
+    0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52,
+    0x2b, 0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b,
+    0x80, 0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b,
+    0x66, 0x42, 0x90, 0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff,
+    0x95, 0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85,
+    0xf3, 0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25, 0x51, 0x0f, 0x3f, 0xb2, 0x9f, 0xff, 0x10, 0x01, 0x2b,
+    0x00, 0xec, 0x73, 0x53, 0xa7, 0xfd, 0xbe, 0xae, 0x7c, 0x31, 0x1a, 0x9f, 0xb7, 0x8d, 0x31, 0x6e,
+    0x70, 0x9e, 0xa7, 0x23, 0x5f, 0xec, 0x28, 0xcb, 0x85, 0xd1, 0x95, 0x98, 0x8a, 0x7e, 0x2a, 0x91,
+    0xf2, 0x27, 0x75, 0xf7, 0x19, 0xc0, 0x06, 0x98, 0x4d, 0x98, 0xfd, 0xd8, 0xaf, 0xd5, 0x90, 0x0f,
+    0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d,
+    0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59,
+    0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9,
+    0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53,
+    0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd,
+    0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42, 0x90, 0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71,
+    0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a,
+    0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25, 0x53, 0xf8, 0xf5,
+    0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11,
+    0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58,
+    0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb,
+    0x52, 0x2b, 0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09,
+    0x3b, 0x80, 0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e,
+    0x4b, 0x66, 0x42, 0x90, 0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd,
+    0xff, 0x95, 0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f,
+    0x85, 0xf3, 0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25, 0x51, 0x0f, 0x3f, 0xb2, 0x9f, 0xff, 0x10, 0x01,
+    0x2b, 0x00, 0xec, 0x73, 0x53, 0xa7, 0xfd, 0xbe, 0xae, 0x7c, 0x31, 0x1a, 0x9f, 0xb7, 0x8d, 0x31,
+    0x6e, 0x70, 0x9e, 0xa7, 0x23, 0x5f, 0xec, 0x28, 0xcb, 0x85, 0xd1, 0x95, 0x98, 0x8a, 0x7e, 0x2a,
+    0x91, 0xf2, 0x27, 0x75, 0xf7, 0x19, 0xc0, 0x06, 0x98, 0x4d, 0x98, 0xfd, 0xd8, 0xaf, 0xd5, 0x90,
+    0x0f, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70,
+    0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c,
+    0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08,
+    0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd,
+    0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4,
+    0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42, 0x90, 0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8,
+    0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb,
+    0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25, 0x53, 0xf8,
+    0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91,
+    0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52,
+    0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc,
+    0xfb, 0x52, 0x2b, 0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64,
+    0x09, 0x3b, 0x80, 0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f,
+    0x3e, 0x4b, 0x66, 0x42, 0x90, 0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b,
+    0xcd, 0xff, 0x95, 0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0,
+    0x8f, 0x85, 0xf3, 0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25, 0x51, 0x0f, 0x3f, 0xb2, 0x9f, 0xff, 0x10,
+    0x01, 0x2b, 0x00, 0xec, 0x73, 0x53, 0xa7, 0xfd, 0xbe, 0xae, 0x7c, 0x31, 0x1a, 0x9f, 0xb7, 0x8d,
+    0x31, 0x6e, 0x70, 0x9e, 0xa7, 0x23, 0x5f, 0xec, 0x28, 0xcb, 0x85, 0xd1, 0x95, 0x98, 0x8a, 0x7e,
+    0x2a, 0x91, 0xf2, 0x27, 0x75, 0xf7, 0x19, 0xc0, 0x06, 0x98, 0x4d, 0x98, 0xfd, 0xd8, 0xaf, 0xd5,
+    0x90, 0x0f, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1,
+    0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18,
+    0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05,
+    0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9,
+    0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0,
+    0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42, 0x90, 0x13, 0x0e, 0xff, 0x10, 0x93,
+    0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde,
+    0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25, 0x53,
+    0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1,
+    0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66,
+    0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad,
+    0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29,
+    0x64, 0x09, 0x3b, 0x80, 0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa,
+    0x0f, 0x3e, 0x4b, 0x66, 0x42, 0x90, 0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8,
+    0x0b, 0xcd, 0xff, 0x95, 0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56,
+    0xc0, 0x8f, 0x85, 0xf3, 0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25, 0x51, 0x0f, 0x3f, 0xb2, 0x9f, 0xff,
+    0x10, 0x01, 0x2b, 0x00, 0xec, 0x73, 0x53, 0xa7, 0xfd, 0xbe, 0xae, 0x7c, 0x31, 0x1a, 0x9f, 0xb7,
+    0x8d, 0x31, 0x6e, 0x70, 0x9e, 0xa7, 0x23, 0x5f, 0xec, 0x28, 0xcb, 0x85, 0xd1, 0x95, 0x98, 0x8a,
+    0x7e, 0x2a, 0x91, 0xf2, 0x27, 0x75, 0xf7, 0x19, 0xc0, 0x06, 0x98, 0x4d, 0x98, 0xfd, 0xd8, 0xaf,
+    0xd5, 0x90, 0x0f, 0xc4, 0x25, 0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f,
+    0xc1, 0x70, 0x4d, 0x47, 0x0c, 0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27,
+    0x18, 0x5c, 0x59, 0x86, 0xe9, 0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b,
+    0x05, 0x08, 0xf9, 0xc7, 0xda, 0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42,
+    0xf9, 0xdd, 0x53, 0x3d, 0xf8, 0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b,
+    0xf0, 0xc4, 0xbd, 0x2e, 0x5f, 0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42, 0x90, 0x13, 0x0e, 0xff, 0x10,
+    0x93, 0xf8, 0x71, 0x78, 0x59, 0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c,
+    0xde, 0xfb, 0x9a, 0x30, 0x2e, 0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25,
+    0x53, 0xf8, 0xf5, 0x91, 0x36, 0x31, 0x05, 0xa5, 0xb0, 0xee, 0x6f, 0xc1, 0x70, 0x4d, 0x47, 0x0c,
+    0xd1, 0x91, 0x11, 0xaa, 0xad, 0x60, 0x1d, 0xba, 0xce, 0xb1, 0x27, 0x18, 0x5c, 0x59, 0x86, 0xe9,
+    0x66, 0x52, 0x58, 0xbe, 0xe9, 0x76, 0xac, 0x59, 0xe4, 0xe5, 0x5b, 0x05, 0x08, 0xf9, 0xc7, 0xda,
+    0xad, 0xfc, 0xfb, 0x52, 0x2b, 0x74, 0xcd, 0x1e, 0x5b, 0x20, 0x42, 0xf9, 0xdd, 0x53, 0x3d, 0xf8,
+    0x29, 0x64, 0x09, 0x3b, 0x80, 0xcb, 0x2a, 0x6c, 0xdf, 0xb5, 0x3b, 0xf0, 0xc4, 0xbd, 0x2e, 0x5f,
+    0xaa, 0x0f, 0x3e, 0x4b, 0x66, 0x42, 0x90, 0x13, 0x0e, 0xff, 0x10, 0x93, 0xf8, 0x71, 0x78, 0x59,
+    0xf8, 0x0b, 0xcd, 0xff, 0x95, 0x28, 0x46, 0x0f, 0xa9, 0xfc, 0x7c, 0xde, 0xfb, 0x9a, 0x30, 0x2e,
+    0x56, 0xc0, 0x8f, 0x85, 0xf3, 0x83, 0x81, 0xc0, 0x65, 0xc4, 0x25, 0x51, 0x0f, 0x3f, 0xb2, 0x80,
+    0x0e, 0xf1, 0x00, 0x05, 0x00, 0xe1, 0x2c, 0x7c, 0xd7, 0x00, 0x00, 0x00, 0xe8, 0xd2, 0x86, 0x9c,
+    0x00, 0x01, 0xf7, 0x26, 0x8c, 0x80, 0x80, 0x10, 0xf4, 0xbd, 0xcd, 0xe5, 0x3e, 0x30, 0x0d, 0x8b,
+    0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x59, 0x5a,
+];
+const UNCHECKED_PACKAGE: &[u8] = &[
+    0x4d, 0x6f, 0x00, 0x00, 0x01, 0x00, 0x00, 0x0e, 0x00, 0x00, 0x02, 0xd4, 0xfd, 0x37, 0x7a, 0x58,
+    0x5a, 0x00, 0x00, 0x00, 0xff, 0x12, 0xd9, 0x41, 0x02, 0x00, 0x21, 0x01, 0x0c, 0x00, 0x00, 0x00,
+    0x8f, 0x98, 0x41, 0x9c, 0xe0, 0x0b, 0x15, 0x02, 0x9a, 0x5d, 0x00, 0x26, 0x9b, 0xbc, 0x00, 0x00,
+    0x14, 0x74, 0x5d, 0x28, 0x23, 0x08, 0x2f, 0x14, 0x5c, 0x32, 0x82, 0xdb, 0xa4, 0xc3, 0xd8, 0x49,
+    0xcb, 0xec, 0x0a, 0x37, 0xe4, 0x55, 0xb4, 0xd9, 0x86, 0x8f, 0x00, 0x46, 0x0c, 0xd9, 0xbb, 0xe2,
+    0x25, 0x54, 0xe2, 0x78, 0x26, 0xec, 0x36, 0x73, 0xa0, 0x24, 0x39, 0x79, 0x7a, 0x5d, 0xab, 0xd1,
+    0x96, 0x03, 0x48, 0x41, 0x1c, 0x27, 0x4d, 0x08, 0xa9, 0xcd, 0xfe, 0xf2, 0x58, 0x8c, 0x32, 0xbe,
+    0xdc, 0x74, 0x85, 0x80, 0x01, 0xd0, 0x29, 0xc8, 0x08, 0x06, 0xc2, 0xe7, 0xdf, 0xc5, 0x8b, 0x1a,
+    0x14, 0x8a, 0x04, 0x3d, 0x36, 0xa6, 0x88, 0x1d, 0x8c, 0x66, 0x23, 0xda, 0xe1, 0x3c, 0x29, 0x4e,
+    0xd5, 0xc9, 0xd1, 0xc6, 0x22, 0x77, 0xbd, 0x79, 0x65, 0xe1, 0x63, 0x99, 0x92, 0x0d, 0x09, 0x0e,
+    0x65, 0xd7, 0xb9, 0xf5, 0xdf, 0xa7, 0x57, 0xf4, 0xf7, 0xb6, 0x82, 0x79, 0x5f, 0x5a, 0x28, 0x57,
+    0x0e, 0x5f, 0x26, 0xd8, 0x41, 0x4b, 0x8d, 0x4d, 0x14, 0x64, 0x5a, 0x30, 0x30, 0xbf, 0x59, 0x03,
+    0xfc, 0x19, 0x7e, 0x4e, 0xb6, 0x2d, 0x6d, 0x48, 0x80, 0x32, 0xce, 0x15, 0xe1, 0x90, 0x81, 0x9d,
+    0x2b, 0x22, 0xea, 0x65, 0x8a, 0xf6, 0xb0, 0x41, 0xb9, 0xc6, 0xb3, 0xbf, 0xe4, 0xb3, 0x8c, 0x9a,
+    0x6c, 0x4d, 0x54, 0xa2, 0x67, 0x61, 0xd3, 0xf9, 0x25, 0x46, 0xce, 0x00, 0x23, 0xa8, 0x3d, 0x02,
+    0x2b, 0xee, 0x23, 0xe0, 0xe1, 0x7b, 0xe5, 0x94, 0x1c, 0xca, 0xc2, 0x00, 0xc5, 0xd8, 0x8b, 0xbf,
+    0x2a, 0xc2, 0x01, 0x65, 0xcc, 0x73, 0x31, 0x4f, 0x83, 0x1b, 0x3a, 0xd0, 0xf6, 0x68, 0xd5, 0xab,
+    0xc2, 0xd5, 0x20, 0xa7, 0x58, 0x5b, 0xde, 0x8f, 0xf0, 0x09, 0xd4, 0x08, 0x3a, 0x3b, 0x02, 0x8e,
+    0xcf, 0x8f, 0x49, 0xb6, 0xb2, 0x67, 0xb5, 0x3d, 0xc0, 0x24, 0x25, 0xf6, 0x4e, 0x0f, 0x40, 0x50,
+    0x5c, 0x15, 0x00, 0x00, 0x22, 0x48, 0x63, 0xd4, 0xc0, 0x9e, 0x5f, 0x6e, 0x82, 0xe1, 0xfc, 0x3f,
+    0x45, 0xbf, 0xbd, 0x0e, 0xf8, 0xfa, 0xb7, 0x73, 0xb3, 0xe7, 0x8a, 0xf6, 0x0e, 0x98, 0xd0, 0x62,
+    0x5c, 0xdb, 0x4b, 0xcf, 0x6b, 0xd4, 0x9c, 0xdb, 0x0e, 0xc1, 0x0d, 0x5a, 0x4f, 0x1a, 0x6e, 0x92,
+    0x61, 0xe2, 0x63, 0x53, 0xeb, 0x77, 0xfc, 0x5c, 0x75, 0xd9, 0x8d, 0x67, 0x45, 0x86, 0x71, 0x99,
+    0x05, 0x9f, 0x18, 0x48, 0x38, 0xfb, 0x2a, 0xa7, 0xee, 0x43, 0x7e, 0x73, 0x05, 0x8f, 0x6d, 0xf1,
+    0x51, 0x66, 0x2f, 0x2c, 0xb4, 0xc7, 0x1a, 0xe5, 0xa5, 0xbe, 0x94, 0x03, 0xf3, 0x19, 0x58, 0xe6,
+    0x2f, 0xb2, 0x6d, 0x54, 0xcf, 0xbc, 0x77, 0x5f, 0xad, 0x61, 0x53, 0x42, 0x4f, 0x5d, 0xef, 0x81,
+    0xbe, 0x5f, 0x55, 0x4f, 0xbb, 0x80, 0x3c, 0xd1, 0xa2, 0xb5, 0x3d, 0x47, 0x49, 0x22, 0x86, 0x37,
+    0x08, 0xad, 0xd0, 0x00, 0x1a, 0x10, 0x12, 0x4b, 0x0a, 0x0b, 0x07, 0xf7, 0xcd, 0x25, 0x98, 0xf1,
+    0xbc, 0x4c, 0x6c, 0x3f, 0xc3, 0x2e, 0xb8, 0x97, 0x22, 0x1c, 0x56, 0x5e, 0x6e, 0x21, 0x40, 0xe6,
+    0x6b, 0xff, 0xf1, 0xbf, 0xc9, 0x1c, 0x28, 0x8c, 0x9d, 0x26, 0x97, 0x2b, 0x0d, 0xd1, 0x9b, 0xfe,
+    0xca, 0xc2, 0x85, 0x3c, 0xc1, 0x5f, 0x3e, 0x88, 0xd3, 0x48, 0x0f, 0x31, 0x8d, 0xcc, 0xda, 0x14,
+    0x30, 0x41, 0x4e, 0x2d, 0x3f, 0x7d, 0x35, 0x50, 0x79, 0xe8, 0x66, 0x76, 0x79, 0x1a, 0x5e, 0x74,
+    0x07, 0xa8, 0x38, 0xed, 0x0f, 0xec, 0xf0, 0xd1, 0xca, 0x44, 0xb9, 0x6d, 0x2a, 0x74, 0x85, 0x20,
+    0xa4, 0x78, 0xc2, 0x94, 0x1f, 0x22, 0x63, 0x15, 0x21, 0x3b, 0x44, 0xbe, 0xac, 0x8a, 0x40, 0xa9,
+    0x51, 0xf8, 0xf0, 0x11, 0x37, 0x64, 0xef, 0x70, 0x12, 0x83, 0x8f, 0x31, 0x65, 0xed, 0x2e, 0xd9,
+    0xe0, 0x45, 0x22, 0x71, 0xd2, 0xac, 0x97, 0x1a, 0xe0, 0xf3, 0x4f, 0x4d, 0xde, 0x5b, 0x7c, 0xde,
+    0x22, 0x86, 0xe2, 0x7c, 0x0c, 0xfe, 0x1d, 0x9c, 0x18, 0xa4, 0xd4, 0x8f, 0xde, 0x30, 0x06, 0x5a,
+    0x17, 0x8c, 0x7f, 0x61, 0xea, 0x42, 0xe0, 0x00, 0x9a, 0x71, 0x02, 0xb4, 0x2a, 0x60, 0x8f, 0xa7,
+    0xec, 0x18, 0x4f, 0x31, 0x72, 0x09, 0xd7, 0x57, 0x77, 0x43, 0x9d, 0xcf, 0x8f, 0x3f, 0x9a, 0xa8,
+    0xf5, 0x9b, 0x49, 0x0b, 0x71, 0x8a, 0xf4, 0x92, 0xa1, 0x84, 0x4f, 0x7e, 0x75, 0x88, 0x3d, 0x9f,
+    0x00, 0xbd, 0x34, 0xe3, 0x95, 0x5f, 0x15, 0x37, 0xef, 0x0b, 0xfb, 0x68, 0x01, 0xc4, 0xb2, 0xb5,
+    0x28, 0x63, 0x2a, 0xed, 0x4d, 0x81, 0xf9, 0xc3, 0xe7, 0x73, 0x1e, 0x21, 0xe5, 0x08, 0x06, 0x64,
+    0xa8, 0xa6, 0x4b, 0xb5, 0x80, 0x16, 0x70, 0x74, 0x32, 0x6b, 0xea, 0xec, 0x64, 0x18, 0x3b, 0xdb,
+    0x58, 0x51, 0x42, 0x11, 0x8a, 0x9d, 0xf6, 0xa3, 0xff, 0x5a, 0x98, 0xc5, 0x00, 0xe6, 0xba, 0x34,
+    0x61, 0x89, 0xce, 0xf1, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x01, 0xae, 0x05, 0x96, 0x16, 0x00, 0x00,
+    0x89, 0x4a, 0x23, 0xa8, 0xa8, 0x00, 0x0a, 0xfc, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x59, 0x5a,
+];
+const OPAQUE_XZ: &[u8] = &[
+    0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00, 0x01, 0x69, 0x22, 0xde, 0x36, 0x02, 0x00, 0x21, 0x01,
+    0x0c, 0x00, 0x00, 0x00, 0x8f, 0x98, 0x41, 0x9c, 0x01, 0x00, 0x21, 0x4d, 0x6f, 0x00, 0x00, 0x01,
+    0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x16, 0x53, 0x79, 0x6e, 0x74, 0x68, 0x65, 0x74, 0x69, 0x63,
+    0x20, 0x6f, 0x70, 0x61, 0x71, 0x75, 0x65, 0x20, 0x6c, 0x61, 0x79, 0x65, 0x72, 0x00, 0x00, 0x00,
+    0xf6, 0x18, 0xcd, 0x7b, 0x00, 0x01, 0x36, 0x22, 0xba, 0x65, 0xfa, 0x7c, 0x90, 0x42, 0x99, 0x0d,
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x59, 0x5a,
+];
+
+#[test]
+fn package_file_provenance_propagates_without_changing_content_identity() {
+    let directory = tempfile::tempdir().unwrap();
+    let document = CalibrationDocument::load(synthetic::CONFIGURATION, "synthetic.m1cfg").unwrap();
+    for (name, bytes) in [
+        ("synthetic.m1pkg", synthetic::PACKAGE),
+        ("synthetic.m1pkg-archive", synthetic::ARCHIVE),
+    ] {
+        let path = directory.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let named_bytes = PackageUnits::from_bytes(bytes, path.to_string_lossy()).unwrap();
+        assert!(
+            named_bytes.source_path().is_none(),
+            "A path-looking name must not invent file provenance"
+        );
+        assert!(named_bytes.bind(&document).unwrap().source_path().is_none());
+        let loaded = PackageUnits::load_file(&path).unwrap();
+        let canonical = ecuworkbench_core::offline_file::SourceFile::open(&path, 64 * 1024 * 1024)
+            .unwrap()
+            .path;
+        assert_eq!(loaded.source_path(), Some(canonical.as_path()));
+        let profile = loaded.bind(&document).unwrap();
+        assert_eq!(profile.source_path(), Some(canonical.as_path()));
+        assert_eq!(profile.clone().source_path(), profile.source_path());
+        assert_eq!(loaded.source_hash(), named_bytes.source_hash());
+        assert_eq!(
+            profile.identity(),
+            named_bytes.bind(&document).unwrap().identity()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::write(&path, b"SYNTHETIC replaced file").unwrap();
+        assert_eq!(
+            profile.source_hash(),
+            named_bytes.source_hash(),
+            "Provenance is immutable, not a claim the disk file remains current"
+        );
+        assert!(PackageUnits::load_file(&path).is_err());
+    }
+}
+
+#[test]
+fn relative_package_paths_keep_file_loader_compatibility_and_absolute_provenance() {
+    let cwd = std::env::current_dir().unwrap();
+    let dir = tempfile::tempdir_in(&cwd).unwrap();
+    for (name, bytes) in [
+        ("synthetic.m1pkg", synthetic::PACKAGE),
+        ("synthetic.m1pkg-archive", synthetic::ARCHIVE),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let relative = path.strip_prefix(&cwd).unwrap();
+        assert!(!relative.is_absolute());
+        let loaded = PackageUnits::load_file(relative).unwrap();
+        assert!(loaded.source_path().unwrap().is_absolute());
+        assert_eq!(
+            loaded.source_hash(),
+            ecuworkbench_core::offline_file::hash(bytes)
+        );
+    }
+}
