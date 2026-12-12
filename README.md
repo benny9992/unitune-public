@@ -67,6 +67,35 @@ package, so nearly all of them can be edited, not only fuel and ignition.
 The points along a MoTeC table's axes can be moved, added or taken away,
 with the table's values worked out again to keep its shape.
 
+## Help wanted: MegaSquirt and Haltech
+
+MoTeC M1 is the most complete plugin: the whole tune with its units and
+limits, moving a table's axis points, the I/O page and live data over
+Ethernet. MegaSquirt and Haltech are behind, mostly because I don't have
+those ECUs or enough of their files to test with. I'd like to bring both up
+to the same level.
+
+**MegaSquirt (MS2, MS3 and other TunerStudio firmware).** `.msq` tunes open
+and edit in full with their ini, and `.mlg` logs read. Still missing: live
+data and reading or writing a tune over USB or serial (only a network link,
+the rusEFI way, is built), and the I/O page. What would help: `.msq` tunes
+with their matching ini from different firmware versions, `.mlg` logs from
+the same car, and someone with an ECU on the bench or in a car to try a USB
+connection.
+
+**Haltech (NSP).** Only one Base table exported as text from NSP, plus
+`.hlg` logs and NSP's text log export. Still missing: whole tunes (every
+table and setting with units and limits, not one table at a time), live
+data from Haltech's published CAN broadcast, reading or writing a tune, and
+the I/O page. What would help: tables and settings exported from NSP as
+text, logs, the ECU model and NSP version, and someone with an ECU to test.
+
+**Get in touch.** If you have one of these ECUs and want to help, open an
+issue here saying which ECU and firmware you have and what you can share,
+or reach me through the [Ko-fi page](https://ko-fi.com/benny999). We can
+work through it together. Please only share files that are yours to share,
+and take out anything private first, such as a VIN or GPS tracks.
+
 ## Layout
 
 - `crates/core`: file formats, the plugin interface and the plugins.
