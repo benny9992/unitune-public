@@ -92,7 +92,8 @@ text, logs, the ECU model and NSP version, and someone with an ECU to test.
 
 **Get in touch.** If you have one of these ECUs and want to help, open an
 issue here saying which ECU and firmware you have and what you can share,
-or reach me through the [Ko-fi page](https://ko-fi.com/benny999). We can
+email me at bennybp.999@gmail.com, or reach me through the
+[Ko-fi page](https://ko-fi.com/benny999). We can
 work through it together. Please only share files that are yours to share,
 and take out anything private first, such as a VIN or GPS tracks.
 
